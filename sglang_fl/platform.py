@@ -66,6 +66,7 @@ _ATTN_BACKEND_MAP = {
     "iluvatar": "triton",
     "hygon": "hcu",
     "tsingmicro": "txda_oot",
+    "metax": "triton",
 }
 
 
@@ -88,8 +89,8 @@ class PlatformFL(SRTPlatform):
                 "(flag_gems missing or hardware unrecognised)"
             )
         self._info = info
-        self._vendor_name: str = info.vendor_name    # "nvidia", "ascend", ...
-        self._device_type: str = info.device_type    # "cuda", "npu", ...
+        self._vendor_name: str = info.vendor_name  # "nvidia", "ascend", ...
+        self._device_type: str = info.device_type  # "cuda", "npu", ...
         self._dispatch_key: str = info.dispatch_key  # "CUDA", "NPU", ...
         self._device_count: int = info.device_count
 
@@ -129,6 +130,10 @@ class PlatformFL(SRTPlatform):
     # ------------------------------------------------------------------
 
     def is_cuda(self) -> bool:
+        """True only for devices that can run NVIDIA CUDA kernels (sgl_kernel, flashinfer)."""
+        # MetaX exposes torch.cuda but cannot run NVIDIA kernels; is_cuda_alike() stays True
+        if self._vendor_name == "metax":
+            return False
         return self._device_type == "cuda"
 
     def is_cuda_alike(self) -> bool:
@@ -364,6 +369,11 @@ class PlatformFL(SRTPlatform):
             server_args.disable_cuda_graph = False
         if self._vendor_name == "nvidia":
             return
+        if self._vendor_name == "metax" and server_args.mm_attention_backend is None:
+            # Without flash_attn, vision SDPA falls back to the math path, which
+            # FlagGems turns into per-shape bmm autotuning. Use SGLang's triton
+            # vision attention (compiled by FlagTree) instead.
+            server_args.mm_attention_backend = "triton_attn"
         if self._device_type == "gcu":
             server_args.device = "gcu"
             server_args.attention_backend = "fa3"
