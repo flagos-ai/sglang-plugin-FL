@@ -292,8 +292,10 @@ scheduler 自然退出、本地进程退出码均为 0、从节点原始 CLI 退
 
 ## GitHub CI
 
-海光复用 main 分支的 `ci-sglang-plugin-fl-hygon` runner、驱动挂载和共享
-unit/functional/E2E 流程。CI 配置见 [hygon.yml](../../.github/configs/hygon.yml)；
+海光运行在 self-hosted runner 上（labels `self-hosted`、`Linux`、`X64`、`hygon`），
+沿用共享的 unit/functional/E2E 流程。两-wheel 镜像跟的是 Runtime 当前的驱动线，
+原 `ci-sglang-plugin-fl-hygon` 池的驱动更旧，尚未用该镜像验证过；待池子升级驱动后
+再评估启用。CI 配置见 [hygon.yml](../../.github/configs/hygon.yml)；
 模型目录从宿主机 `/data/models/Qwen` 只读映射到 `/models`。
 
 已发布的 CI tag 为
@@ -327,3 +329,83 @@ python tests/run.py --platform hygon --device bw1000 --scope e2e --task mtp
 
 benchmark 保持显式启用。上面的 MTP 结果来自手动实机验收；工作流配置完成和
 镜像发布不代表 GitHub 硬件 CI 通过，应以对应 PR 最新提交的实际 job 结果为准。
+
+## 两-wheel CI 镜像
+
+[`runtime-0.5.18.containerfile`](runtime-0.5.18.containerfile) 只做镜像组装：
+Runtime 基底（moving semver tag `2.3.0`，构建时解析成 repo digest）加一次 uv
+解析安装。镜像不设置任何环境变量：Runtime 的 Bash 初始化负责暴露 FlagTree、DTK
+loader 路径和 `ROCM_PATH`。
+
+构建上下文只需 `artifacts/` 下的输入，均为只读 bind mount，不进入镜像层，也不入库：
+
+| 输入 | 内容 |
+|---|---|
+| `sglang-0.5.18+flagos.hcu1-cp310-cp310-linux_x86_64.whl` | 派生 SGLang wheel，见下节 |
+| `xgrammar-0.2.1+flagos.hcu1-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl` | 派生 xgrammar wheel，见下节 |
+| `sglang_fl-0.1.0-py3-none-any.whl` | 本仓库，从受测提交构建 |
+| `runtime-constraints.txt` | 该基底的 `pip freeze --all`，保证 resolver 不替换任何 Runtime distribution |
+| `runtime-0.5.18.excludes.txt` | 本目录同名文件的副本 |
+
+```bash
+docker build --build-arg BASE_IMAGE=<runtime@digest> \
+  -f docker/hygon/runtime-0.5.18.containerfile -t <tag> <context>
+```
+
+### 两个派生 wheel
+
+镜像安装的是普通 wheel，不在构建期 patch site-packages。两个派生 wheel 各由一个已发布
+wheel 加一处审阅过的改动得到，一个版本号绑定一份内容：
+
+| wheel | 相对输入的变化 | SHA256 |
+|---|---|---|
+| `sglang-0.5.18+flagos.hcu1` | 输入 `sglang-0.5.18+flagos`（SHA256 `1fe8a560353fd15aea7194869f1fd50e1fdbedd8fc1074db52b9a13028756800`）应用 [`sglang-v0.5.18-hcu.patch`](sglang-v0.5.18-hcu.patch)；除补丁触及的文件、METADATA `Version`、dist-info 目录名和 RECORD 外逐字节一致 | `edcae8c0678290ec68b83d8ec38537d0ef7852b3f8f183984126bba9e8639b5f` |
+| `xgrammar-0.2.1+flagos.hcu1` | 输入官方 `xgrammar-0.2.1`，仅删除一行 `Requires-Dist: triton; platform_system == "Linux" and platform_machine == "x86_64"`，其余不变 | `c2deb2853ac98cbaf63ecfa7f55dd00c54e25c9c43a34e9edb234f84e316d1a2` |
+
+派生与构建工具不随本仓库交付。发布镜像应消费 `resource.flagos.net` 上已发布的
+不可变派生 wheel，而不是在 staging 期现场派生。
+
+### 当前 CI 镜像
+
+`.github/configs/hygon.yml` 的 `ci_image` 指向
+`harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:17b3a0f55150b4d84760730760ac9b3f337631d50b452e2ce56e24fa8ccc06f2`：
+`sglang_fl` 来自源提交 `42c007e`，两个派生 wheel 的内容与上表一致，基底是 moving tag
+`2.3.0` 当前解析到的 Runtime `sha256:cfa5a5a3…`。真机证据：run
+[45926688983](https://github.com/flagos-ai/sglang-plugin-FL/actions/runs/45926688983)
+（head `ff9a224`，self-hosted runner `hygon25`）中 Setup、unit（1468 passed）、
+functional 通过；e2e 的 inference/serving/concurrent/mtp 在 eager 与 graph 两个 profile
+下 14 个用例全部通过，benchmark job 没有选择任何用例；该 run 只覆盖 Hygon。
+`amdsmi` ABI 不匹配（build-infra#1960）只影响旧 runner 池，CI 脚本和插件都不导入
+`amdsmi`。
+
+### 插件自有的 kernel import guard
+
+HCU Runtime 没有 `sgl-kernel` / FlashInfer wheel，而 SGLang 0.5.18 加载层模块时会
+eager import 它们。Hygon 平台发现（`early.py`）在 `sys.meta_path` 末尾追加一个只响应
+`sgl_kernel`、`flashinfer` 两个根的 finder：真实已安装的包永远优先；
+`sgl_kernel.scalar_type` 永不伪造（SGLang 的纯 Python fallback 依赖那个 ImportError）；
+其它对象可 import，调用即抛 `RuntimeError`。镜像里没有任何 `.pth` 或物理 stub 包。
+
+占位模块只保证 import 成功，不提供实现：被调用的算子要靠 dispatch 表转到 HCU 实现。
+少数调用点不走 dispatch 表、直接调到占位模块——Triton fused-experts 的
+`moe_align_block_size` 和门控激活，以及 EAGLE/MTP 的 `fast_topk`、建树和贪心校验——
+由 `sgl_kernel_fallbacks.py` 的对照表顶上：`torch.topk`、FlagGems 的
+`moe_align_block_size`、SGLang 在非 CUDA 后端上自己选的 Triton kernel。真实安装的
+`sgl_kernel` 仍然优先，不被触碰。`tree_speculative_sampling_target_only` 没有对应的
+替代实现，带采样的 MTP 在 HCU 上仍会抛占位错误。
+
+### 剩余兼容债
+
+四项原先位于容器文件中的环境设置已移除。当前镜像的 Hygon run
+45370620025 通过 `shell: bash` 使用 Runtime 的 `/etc/bash_env.sh`，实证了
+`PYTHONPATH=/opt/flagtree`、`ROCM_PATH=/opt/dtk` 和 DTK loader 路径均由 Runtime
+提供，且不需要 `/opt/rocm` 别名或应用层 OCI ENV 覆盖。以下只保留仍有独立退出条件
+的兼容项；CI 结论均按 job 级数据核对。
+
+| 兼容块 | observed failure（首错误） | 证据 | owner | removal gate |
+|---|---|---|---|---|
+| 派生 SGLang wheel `0.5.18+flagos.hcu1` | `ModuleNotFoundError: No module named 'aiter'`（SGLang 把一切 HIP 当 AMD ROCm，eager 导入 AMD AITER） | 不打补丁时启动到达 eager import 的 Quark 模块即终止 | SGLang upstream | 上游 wheel 自带 HCU-vs-ROCm gating 后删除派生步骤 |
+| 派生 xgrammar wheel `0.2.1+flagos.hcu1` | 官方 0.2.1 wheel 在 Linux/x86_64 无条件要求 standalone triton，而 Runtime 的编译器是 `/opt/flagtree` 模块树且无 distribution metadata | run 44465620210：镜像内没有 triton distribution，`triton.__file__` 位于 `/opt/flagtree` 下 | xgrammar/upstream 或 FlagOS artifact owner | 发布 metadata 正确且不可变的 HCU wheel 后删除派生步骤 |
+| `--excludes triton`（暂留） | 无（过渡项） | 2026-11-23 多次真实索引重试停在 `flagos-pypi-hygon/simple/torch/` HTTP 500 | 本仓库 | 真实索引下无 excludes 的安装计划与有 excludes 的一致后删除 |
+| `--index-strategy unsafe-first-match` | `first-index` 在第一个带该包名的索引处即穷尽：Hygon index 有 `xgrammar` 但没有 `xgrammar==0.2.1`，报 `No solution found` | 真实 Runtime 上的 dry-run 对照：只改策略后 `Resolved 154 packages` | 本仓库 | FlagOS index 能完整提供闭包时再评估 |
+| 插件 import guard（不伪造 `sgl_kernel.scalar_type`） | `ModuleNotFoundError: No module named 'sgl_kernel.kvcacheio'`；伪造 scalar_type 后变成 `'function' object has no attribute 'uint4b8'` | CI run 43311162022 / job 131508435886（functional 失败） | SGLang / HCU kernel wheel owner | SGLang 改为 lazy/guarded import，或 HCU 提供经验证的真实 wheel |
