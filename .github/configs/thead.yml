@@ -8,7 +8,7 @@ platform: thead
 # wheels, assembled by docker/thead/runtime-0.5.18.containerfile (build
 # procedure: docker/thead/README.md). The image sets no environment of its
 # own; the HF offline switches are enabled for CI via container_options below.
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:1bd8e8cbfb3ff602ac0a66819f96113c61cc38dbf8d1ab5574dbc8d86aea9cb1
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:5c4eae4ee9dcd242fbdc138e961790f126d065f7dad5bd218a6c75b5204527d1
 
 # Runner labels for this hardware
 runner_labels:
