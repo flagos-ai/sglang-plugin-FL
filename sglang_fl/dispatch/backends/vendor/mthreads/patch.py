@@ -343,6 +343,22 @@ def _patch_gdn_packed_decode_precision() -> None:
         )
 
 
+def _patch_native_moe_topk() -> None:
+    """Keep expert selection consistent across TP ranks on SGLang 0.5.18."""
+    from importlib.metadata import version
+
+    if version("sglang").split("+", 1)[0] != "0.5.18":
+        return
+
+    from sglang.srt.layers.moe import topk
+
+    if topk.fused_topk_native is topk.fused_topk_torch_native:
+        from .impl.mtp_topk import fused_topk_native_musa
+
+        topk.fused_topk_native = fused_topk_native_musa
+        logger.info("MUSA deterministic native MoE top-8 routing enabled")
+
+
 def apply_musa_patches() -> None:
     global _patches_applied
     if _patches_applied:
@@ -353,6 +369,7 @@ def apply_musa_patches() -> None:
 
     patch_triton_pdl_symbols()
     _patch_gdn_packed_decode_precision()
+    _patch_native_moe_topk()
     _patch_vision_flash_attention()
     _patch_pp_send_recv_order()
     _patch_pp_launch_batch_add_sync()
