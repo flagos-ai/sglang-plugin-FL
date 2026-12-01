@@ -28,6 +28,11 @@ dependencies = [
 
 [project.optional-dependencies]
 cuda = ["sglang==0.5.18"]
+# The enflame extra carries only the platform anchor: everything else the
+# install needs is Runtime-owned (torch_gcu, flash_attn, flag_gems, flagcx)
+# or resolved transitively from the SGLang wheel. Two resolver exclusions
+# are recorded in docker/enflame/runtime-0.5.18.excludes.txt.
+enflame = ["sglang==0.5.18"]
 
 [project.entry-points."sglang.srt.platforms"]
 sglang_fl = "sglang_fl:activate_platform"
