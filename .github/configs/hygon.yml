@@ -9,7 +9,7 @@ platform: hygon
 # is large; a cold runner spends most of an hour pulling it.
 test_timeout: 180
 
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:721b9eed7f2cec4e6a079dd5bf90b05f8bc14c7e9dcfd233d3d9ed585f5463ea
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:c7c59bf91c516f9f00c9d2f8fab093089fb213c550ec5564601148e41c33c092
 
 # The two-wheel image needs the Runtime's current driver line; the
 # ci-sglang-plugin-fl-hygon pool is on an older one (docker/hygon/README.md).
