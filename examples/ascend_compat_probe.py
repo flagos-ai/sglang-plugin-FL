@@ -44,6 +44,11 @@ def probe_mtp_state_update(torch: Any) -> None:
     kernel_module = importlib.import_module(
         "sgl_kernel_npu.mamba.mamba_state_update_triton"
     )
+    if getattr(kernel_module, "__sglang_fl_placeholder__", False):
+        # No sgl_kernel_npu on the operations Runtime: the MTP tile is
+        # deliberately uncovered (docker/ascend/README.md).
+        print("[ascend-compat] MTP state-update tile skipped: no sgl_kernel_npu")
+        return
     kernel = kernel_module.move_cache_dynamic_last_kernel_h_block
     _require(
         getattr(kernel.run, MTP_PATCH_MARKER, False),
