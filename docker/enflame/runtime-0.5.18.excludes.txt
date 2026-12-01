@@ -1,0 +1,12 @@
+# Resolver policy for the two SGLang 0.5.18 wheels on the Enflame operations
+# Runtime. uv drops exactly these packages from resolution; nothing is
+# installed, uninstalled or stubbed for them.
+#
+# xgrammar==0.2.1 requires triton on Linux x86_64, but the Runtime ships the
+# compiler as the /opt/flagtree module tree without a pip distribution.
+triton
+# sglang requires transformers==5.12.1, but the Runtime's vendor package
+# enflame-modelopt requires transformers<=4.57.6: the two cannot both hold, and
+# the Runtime distribution stays untouched. sglang runs on the Runtime's
+# transformers; `pip check` reports the unsatisfied sglang requirement.
+transformers
