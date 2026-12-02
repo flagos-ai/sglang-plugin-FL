@@ -32,6 +32,7 @@
 #   iluvatar <- sglang_fl/dispatch/config/iluvatar.yaml, docker/iluvatar/
 #   tsingmicro <- sglang_fl/dispatch/config/tsingmicro.yaml, docker/tsingmicro/
 #   metax   <- sglang_fl/dispatch/config/metax.yaml,  docker/metax/
+#   enflame <- sglang_fl/dispatch/config/gcu.yaml + backends/vendor/enflame/
 
 global_trigger_paths:
   # Shared plugin source; per-platform dispatch configs carved out below.
@@ -157,6 +158,18 @@ platforms:
 
   enflame:
     enabled: true
+    trigger_paths:
+      - sglang_fl/dispatch/backends/vendor/enflame/
+      - sglang_fl/dispatch/config/gcu.yaml
+      - .github/scripts/enflame/
+      - .github/configs/enflame.yml
+      - tests/platforms/enflame.yaml
+    exempt_from_global:
+      - sglang_fl/dispatch/backends/vendor/enflame/
+      - sglang_fl/dispatch/config/gcu.yaml
+      - .github/scripts/enflame/
+      - .github/configs/enflame.yml
+      - tests/platforms/enflame.yaml
   metax:
     # Self-hosted runner label: ci-sglang-plugin-fl-metax (C550).
     # Disabled until the SGLang 0.5.18 empty-mode CI image is published and
