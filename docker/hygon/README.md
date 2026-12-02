@@ -333,8 +333,8 @@ benchmark 保持显式启用。上面的 MTP 结果来自手动实机验收；�
 ## 两-wheel CI 镜像
 
 [`runtime-0.5.18.containerfile`](runtime-0.5.18.containerfile) 只做镜像组装：
-Runtime 基底（moving semver tag `2.3.0`，构建时解析成 repo digest）加一次 uv
-解析安装。镜像不设置任何环境变量：Runtime 的 Bash 初始化负责暴露 FlagTree、DTK
+Runtime 基底（moving semver tag `2.3.0`，构建时解析成 repo digest）、从上一个 CI
+镜像拷入的厂商 `sgl_kernel`，加一次 uv 解析安装。镜像不设置任何环境变量：Runtime 的 Bash 初始化负责暴露 FlagTree、DTK
 loader 路径和 `ROCM_PATH`。
 
 构建上下文只需 `artifacts/` 下的输入，均为只读 bind mount，不进入镜像层，也不入库：
@@ -352,6 +352,15 @@ docker build --build-arg BASE_IMAGE=<runtime@digest> \
   -f docker/hygon/runtime-0.5.18.containerfile -t <tag> <context>
 ```
 
+### 厂商 sgl_kernel
+
+HCU 的算子包 `sglang_kernel-0.4.2.post2+das.dtk2604.torch2100.2607100943.gd00664`
+不在 `flagos-pypi-hygon` 上，唯一已发布的来源是此前的研发 CI 镜像。containerfile 用
+`COPY --from=` 直接从该镜像取 `sgl_kernel/` 和它的 dist-info 两个目录放进 Runtime 的
+site-packages；源镜像以 digest 钉在 `VENDOR_KERNEL_IMAGE` 里，构建不依赖任何本地文件。
+这是四个两-wheel 配方里唯一带 `COPY` 的一处，由仓库 owner 决定。厂商包发布到
+`flagos-pypi-hygon` 后，改为 `[hygon]` extra 里的普通依赖并删除 `COPY`。
+
 ### 两个派生 wheel
 
 镜像安装的是普通 wheel，不在构建期 patch site-packages。两个派生 wheel 各由一个已发布
@@ -367,21 +376,13 @@ wheel 加一处审阅过的改动得到，一个版本号绑定一份内容：
 
 ### 当前 CI 镜像
 
-`.github/configs/hygon.yml` 的 `ci_image` 指向
-`harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:17b3a0f55150b4d84760730760ac9b3f337631d50b452e2ce56e24fa8ccc06f2`：
-`sglang_fl` 来自源提交 `42c007e`，两个派生 wheel 的内容与上表一致，基底是 moving tag
-`2.3.0` 当前解析到的 Runtime `sha256:cfa5a5a3…`。真机证据：run
-[45926688983](https://github.com/flagos-ai/sglang-plugin-FL/actions/runs/45926688983)
-（head `ff9a224`，self-hosted runner `hygon25`）中 Setup、unit（1468 passed）、
-functional 通过；e2e 的 inference/serving/concurrent/mtp 在 eager 与 graph 两个 profile
-下 14 个用例全部通过，benchmark job 没有选择任何用例；该 run 只覆盖 Hygon。
-`amdsmi` ABI 不匹配（build-infra#1960）只影响旧 runner 池，CI 脚本和插件都不导入
-`amdsmi`。
+CI_IMAGE_PLACEHOLDER
 
 ### 插件自有的 kernel import guard
 
 HCU Runtime 没有 `sgl-kernel` / FlashInfer wheel，而 SGLang 0.5.18 加载层模块时会
-eager import 它们。Hygon 平台发现（`early.py`）在 `sys.meta_path` 末尾追加一个只响应
+eager import 它们。镜像里带厂商 `sgl_kernel` 时 guard 不介入（见上节）；它和下面的
+fallback 对照表只在镜像不含 `sgl_kernel` 时起作用。Hygon 平台发现（`early.py`）在 `sys.meta_path` 末尾追加一个只响应
 `sgl_kernel`、`flashinfer` 两个根的 finder：真实已安装的包永远优先；
 `sgl_kernel.scalar_type` 永不伪造（SGLang 的纯 Python fallback 依赖那个 ImportError）；
 其它对象可 import，调用即抛 `RuntimeError`。镜像里没有任何 `.pth` 或物理 stub 包。

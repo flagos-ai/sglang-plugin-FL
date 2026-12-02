@@ -374,12 +374,17 @@ def _verify_plugin_entry_points() -> None:
 
 
 def _verify_sgl_kernel_scalar_type_fallback() -> None:
-    """The stub must leave sgl_kernel.scalar_type honestly absent.
+    """Without a real sgl_kernel, the stub must leave sgl_kernel.scalar_type absent.
 
     With the module stubbed, SGLang's scalar-type fallback breaks with
     "'function' object has no attribute 'uint4b8'" (run 43361932722); the
-    real ImportError keeps the pure-Python fallback alive.
+    real ImportError keeps the pure-Python fallback alive. The image carries
+    the vendor sgl_kernel, so the guard stays out of the way and there is no
+    stub to verify.
     """
+    if importlib.util.find_spec("sgl_kernel") is not None:
+        print("[hygon-env] sgl_kernel: vendor distribution, no stub to verify")
+        return
     try:
         importlib.import_module("sgl_kernel.scalar_type")
     except ModuleNotFoundError as error:

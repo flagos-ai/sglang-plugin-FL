@@ -3,7 +3,25 @@
 # only. Build, acceptance, evidence and removal gates: docker/hygon/README.md
 # Moving semver tag per the Runtime owner; the build records the resolved digest.
 ARG BASE_IMAGE=harbor.baai.ac.cn/flagos-runtime/flagos-runtime-hygon-dtk26.04:2.3.0
+# Vendor kernel source: the Hygon CI image dev/0.5.18 used before this
+# two-wheel image, tag 0.5.18-hygon-ci-20261015 (pushed 2026-10-15), pinned
+# by digest. It is the only published copy of the HCU operator package
+# sglang_kernel 0.4.2.post2+das.dtk2604 (torch 2.10.0, DTK 26.04, Python
+# 3.10); the package is not on flagos-pypi-hygon. Only the two sgl_kernel
+# directories below are taken from it; nothing else of that image enters this
+# one. Provenance and removal gate: docker/hygon/README.md.
+ARG VENDOR_KERNEL_IMAGE=harbor.baai.ac.cn/plugin/sglang-plugin-fl@sha256:d21327c133c4abd40297cf717278bd9190397916a544dc84cbfe9068f09b6c96
+FROM ${VENDOR_KERNEL_IMAGE} AS vendor_kernel
 FROM ${BASE_IMAGE}
+
+# Vendor sgl_kernel package and its dist-info, copied from the vendor_kernel
+# stage into the Runtime's site-packages (same Python 3.10 line on both images).
+COPY --from=vendor_kernel \
+    /usr/local/lib/python3.10/dist-packages/sgl_kernel \
+    /flagos/lib/python3.10/site-packages/sgl_kernel
+COPY --from=vendor_kernel \
+    /usr/local/lib/python3.10/dist-packages/sglang_kernel-0.4.2.post2+das.dtk2604.torch2100.2607100943.gd00664.dist-info \
+    /flagos/lib/python3.10/site-packages/sglang_kernel-0.4.2.post2+das.dtk2604.torch2100.2607100943.gd00664.dist-info
 
 # Index strategy unsafe-first-match: first-index stops at the Hygon index for
 # a name it carries without a matching version (evidence: docker/hygon/README.md).
