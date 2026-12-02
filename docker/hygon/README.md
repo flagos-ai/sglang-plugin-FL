@@ -355,9 +355,11 @@ docker build --build-arg BASE_IMAGE=<runtime@digest> \
 ### 厂商 sgl_kernel
 
 HCU 的算子包 `sglang_kernel-0.4.2.post2+das.dtk2604.torch2100.2607100943.gd00664`
-不在 `flagos-pypi-hygon` 上，唯一已发布的来源是此前的研发 CI 镜像。containerfile 用
-`COPY --from=` 直接从该镜像取 `sgl_kernel/` 和它的 dist-info 两个目录放进 Runtime 的
-site-packages；源镜像以 digest 钉在 `VENDOR_KERNEL_IMAGE` 里，构建不依赖任何本地文件。
+不在 `flagos-pypi-hygon` 上，唯一已发布的来源是此前的研发 CI 镜像
+`plugin/sglang-plugin-fl:0.5.18-hygon-ci-20261015`（2026-10-15 推送）。containerfile 以
+`FROM ${VENDOR_KERNEL_IMAGE} AS vendor_kernel` 引入它，再用 `COPY --from=vendor_kernel` 只取
+`sgl_kernel/` 和它的 dist-info 两个目录放进 Runtime 的 site-packages；源镜像以 digest 钉在
+`VENDOR_KERNEL_IMAGE` 里，构建不依赖任何本地文件，任何主机构建结果相同。
 这是四个两-wheel 配方里唯一带 `COPY` 的一处，由仓库 owner 决定。厂商包发布到
 `flagos-pypi-hygon` 后，改为 `[hygon]` extra 里的普通依赖并删除 `COPY`。
 
@@ -376,7 +378,11 @@ wheel 加一处审阅过的改动得到，一个版本号绑定一份内容：
 
 ### 当前 CI 镜像
 
-CI_IMAGE_PLACEHOLDER
+`.github/configs/hygon.yml` 的 `ci_image` 指向
+`harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:e4f9302b86c2bd28365a9b46bfd6d8adebb04efa8c5441a0c6a3dd5b6be05390`：
+镜像带厂商 `sgl_kernel`，`sglang_fl` 来自源提交 `ba908e9b`，两个派生 wheel 的内容与上表
+一致，基底是 Runtime `sha256:cfa5a5a3…`（`2.3.0` 标签在 2026-11-25 之后已移到别的构建，
+重建时用 `--build-arg BASE_IMAGE` 钉住该 digest）。真机证据见本 PR 最新提交的 run。
 
 ### 插件自有的 kernel import guard
 
