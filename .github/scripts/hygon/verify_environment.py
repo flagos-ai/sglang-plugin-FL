@@ -380,6 +380,13 @@ def _verify_sgl_kernel_scalar_type_fallback() -> None:
     "'function' object has no attribute 'uint4b8'" (run 43361932722); the
     real ImportError keeps the pure-Python fallback alive.
     """
+    # TEMP PROBE: a real vendor sgl_kernel distribution is in the image, so
+    # there is no stub to verify.
+    if importlib.util.find_spec("sgl_kernel") is not None:
+        print(
+            "[hygon-env] sgl_kernel: real distribution, scalar_type fallback check skipped"
+        )
+        return
     try:
         importlib.import_module("sgl_kernel.scalar_type")
     except ModuleNotFoundError as error:

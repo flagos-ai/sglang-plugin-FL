@@ -5,6 +5,10 @@
 ARG BASE_IMAGE=harbor.baai.ac.cn/flagos-runtime/flagos-runtime-hygon-dtk26.04:2.3.0
 FROM ${BASE_IMAGE}
 
+# Vendor sgl_kernel: the HCU operator package copied out of the previous CI
+# image as plain files (build input artifacts/vendor/, see docker/hygon/README.md).
+COPY artifacts/vendor/ /flagos/lib/python3.10/site-packages/
+
 # Index strategy unsafe-first-match: first-index stops at the Hygon index for
 # a name it carries without a matching version (evidence: docker/hygon/README.md).
 ARG FLAGOS_INDEX=https://resource.flagos.net/repository/flagos-pypi-hygon/simple
