@@ -78,6 +78,7 @@ def register_builtins(registry) -> None:
         _flaggems_sglang_impl("draft_topk1_inplace", is_avail),
         _flaggems_sglang_impl("dequantize_dsa_fa3_kv", is_avail),
         _flaggems_sglang_impl("masked_swiglu_fp8", is_avail),
+        _flaggems_sglang_impl("masked_swiglu_fp8_from_bounded_dispatch", is_avail),
         _flaggems_sglang_impl("mhc_post_four_streams", is_avail),
         _flaggems_sglang_impl("moe_topk_from_router_logits", is_avail),
         _flaggems_sglang_impl("moe_topk_from_sigmoid_scores", is_avail),

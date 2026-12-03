@@ -66,7 +66,7 @@ def register_builtins(registry) -> None:
 
     impls = [
         _public_operator("hadamard_transform", "flag_gems"),
-        _public_operator("kpool_topk_transform", "flag_gems.fused"),
+        _public_operator("kpool_topk_transform", "flaggems_sglang"),
         OpImpl(
             op_name="silu_and_mul",
             impl_id="default.flagos",

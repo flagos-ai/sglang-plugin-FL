@@ -5,8 +5,6 @@ import ast
 
 from ._function_patch import install_body_patch
 
-_QUALIFIED_ROWS = frozenset((8, 16, 24, 32, 40, 48, 56, 64, 80, 120, 160, 200, 240, 280, 320))
-
 
 def _project_lm_head(hidden_states, weight):
     import torch
@@ -21,7 +19,7 @@ def _project_lm_head(hidden_states, weight):
         and activations.ndim == 2
         and weight.shape == (19360, 4096)
         and activations.shape[1] == weight.shape[1]
-        and activations.shape[0] in _QUALIFIED_ROWS
+        and activations.shape[0] > 0
         and activations.is_contiguous()
         and weight.is_contiguous()
         and get_disagg().disaggregation_mode == "decode"
@@ -36,7 +34,8 @@ def _route_normal_projection(body, callback):
         statement
         for statement in ast.walk(ast.Module(body=body, type_ignores=[]))
         if isinstance(statement, ast.Assign)
-        and ast.unparse(statement) == (
+        and ast.unparse(statement)
+        == (
             "logits = torch.matmul(hidden_states.to(lm_head.weight.dtype), lm_head.weight.T)"
         )
     ]
