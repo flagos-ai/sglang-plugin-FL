@@ -321,7 +321,7 @@ def _iter_loaded_subclasses(cls):
         yield from _iter_loaded_subclasses(subclass)
 
 
-def _register_base_fused_op_forwards(config: dict = None) -> bool:
+def _register_base_fused_op_forwards(config: dict = None, *, exact_forwards=None) -> bool:
     """Register bridges for SGLang's unified BaseFusedOp dispatcher.
 
     Returns ``False`` on pre-BaseFusedOp SGLang so the caller can install the
@@ -338,13 +338,17 @@ def _register_base_fused_op_forwards(config: dict = None) -> bool:
     from sglang.srt.platforms import current_platform
 
     dispatch_log_path, whitelist, blacklist = _get_oot_filters(config)
-    bridge_map = _get_bridge_map()
     platform_key = current_platform.get_dispatch_key_name()
-    op_classes = {
-        op_cls
-        for base_cls in bridge_map
-        for op_cls in _iter_loaded_subclasses(base_cls)
-    }
+    if exact_forwards is None:
+        bridge_map = _get_bridge_map()
+        op_classes = {
+            op_cls
+            for base_cls in bridge_map
+            for op_cls in _iter_loaded_subclasses(base_cls)
+        }
+    else:
+        bridge_map = exact_forwards
+        op_classes = bridge_map
     registered = set()
 
     for op_cls in op_classes:
@@ -1065,14 +1069,28 @@ def load_plugin():
         os.environ.get("SGLANG_FL_OOT_ENABLED", "1"), default=True
     )
     if oot_enabled:
-        legacy_fused_op_dispatch = not _register_base_fused_op_forwards(config)
+        from sglang_fl.utils import get_device_info, has_stock_glm53_runtime
+
+        device_info = get_device_info()
+        exact_forwards = None
+        if (
+            device_info is not None
+            and device_info.vendor_name == "mthreads"
+            and has_stock_glm53_runtime()
+        ):
+            from sglang_fl.dispatch.stock_fused_ops import get_stock_fused_forwards
+
+            exact_forwards = get_stock_fused_forwards()
+        legacy_fused_op_dispatch = not _register_base_fused_op_forwards(
+            config, exact_forwards=exact_forwards
+        )
         if legacy_fused_op_dispatch:
             HookRegistry.register(
                 "sglang.srt.layers.utils.multi_platform.MultiPlatformOp.dispatch_forward",
                 _make_dispatch_hook(config),
                 HookType.AROUND,
             )
-        else:
+        elif exact_forwards is None:
             HookRegistry.register(
                 "sglang.kernels.fused_op.BaseFusedOp._resolve_forward_method",
                 _make_base_fused_resolve_hook(config),
@@ -1083,9 +1101,7 @@ def load_plugin():
 
         fla_excluded_ops = ()
         fla_excluded_gdn_ops = ()
-        from sglang_fl.utils import get_device_info
 
-        device_info = get_device_info()
         if device_info is not None and device_info.vendor_name == "ascend":
             # FlagGems v5.3.0's generic recurrent kernel uses a vLLM-style
             # inplace KxV state contract.  SGLang v0.5.18 exposes a VxK public

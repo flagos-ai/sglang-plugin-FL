@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import functools
+from importlib import import_module
 
 from sglang_fl.dispatch.types import OpImpl, BackendImplKind, BackendPriority
 
@@ -32,6 +33,30 @@ def _bind_is_available(fn, is_available_fn):
     return wrapper
 
 
+@functools.lru_cache(maxsize=None)
+def _get_public_operator(module, name):
+    try:
+        return getattr(import_module(module), name, None)
+    except ImportError:
+        return None
+
+
+def _public_operator(name, module):
+    operator = functools.partial(_get_public_operator, module, name)
+
+    def run(*args, **kwargs):
+        return operator()(*args, **kwargs)
+
+    return OpImpl(
+        op_name=name,
+        impl_id="default.flagos",
+        kind=BackendImplKind.DEFAULT,
+        fn=_bind_is_available(run, lambda: operator() is not None),
+        vendor=None,
+        priority=BackendPriority.DEFAULT,
+    )
+
+
 def register_builtins(registry) -> None:
     """Register all FlagOS (DEFAULT) operator implementations."""
     from .flagos import FlagOSBackend
@@ -40,6 +65,8 @@ def register_builtins(registry) -> None:
     is_avail = backend.is_available
 
     impls = [
+        _public_operator("hadamard_transform", "flag_gems"),
+        _public_operator("kpool_topk_transform", "flag_gems.fused"),
         OpImpl(
             op_name="silu_and_mul",
             impl_id="default.flagos",

@@ -162,6 +162,21 @@ cd FlagCX && make USE_NVIDIA=1  # or USE_ASCEND=1, USE_MUSA=1
 export FLAGCX_PATH="$PWD"
 ```
 
+#### Optional MUSA EAGLE verifier
+
+The GLM-5.3 Flash hooks require SGLang's upstream `glm5_next` model
+implementation. SGLang v0.5.23 is the validated model runtime.
+For the optional MUSA EAGLE verifier, install the compatible
+FlagGems-sglang operator build into the same environment:
+
+```bash
+pip install --no-deps "flaggems-sglang @ git+https://github.com/flagos-ai/FlagGems-sglang.git@07a3d6b12e66b8ca90433acff01aa13ecb8d925c"
+```
+
+The plugin checks the SGLang call sites at startup and uses the operator for
+width-four, top-1 greedy verification. Other layouts, simulated acceptance,
+and installations without the optional operator use SGLang's native verifier.
+
 #### Running with Empty Install
 
 Empty mode does not choose or install a platform's attention, fused-op, or communication packages. Prepare those packages as part of the vendor runtime stack and select an attention backend that has been verified on the target platform. Until FlagOS covers every required operator, keep the platform vendor backend enabled as the functional fallback:

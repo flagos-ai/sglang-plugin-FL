@@ -38,19 +38,17 @@ class FlagCXTransferEngine:
         gpu_id: Optional[int] = None,
         ib_device: Optional[str] = None,
     ):
-        # Reuse the collective communicator's FLAGCX_PATH/sys.path handling so
-        # there is a single place that knows how to locate the FlagCX wrapper.
         from sglang_fl.distributed.device_communicators.flagcx import (
-            _import_flagcx_wrapper,
+            _load_collective_api,
         )
 
-        flagcx_library = _import_flagcx_wrapper()[0]
+        api, library_path = _load_collective_api()
 
         self.hostname = hostname
         self.gpu_id = gpu_id if gpu_id is not None else 0
         self.ib_device = ib_device
         current_platform.set_device(current_platform.get_device(self.gpu_id))
-        self.flagcx = flagcx_library()
+        self.flagcx = api.FLAGCXLibrary(library_path)
         self.engine = self.flagcx.flagcxP2pEngineCreate()
         self.rpc_port = self.flagcx.flagcxP2pGetRpcPort(self.engine)
         self.flagcx.flagcxP2pStartRpcServer(self.engine)
