@@ -59,7 +59,12 @@ def apply_musa_runtime_defaults(server_args) -> None:
     if not speculative:
         return
 
-    architectures = server_args.get_model_config().hf_config.architectures
+    # The overlap workaround is only needed on legacy releases exposing
+    # the original model-config accessor at platform-default resolution.
+    get_model_config = getattr(server_args, "get_model_config", None)
+    if not callable(get_model_config):
+        return
+    architectures = get_model_config().hf_config.architectures
     arch = architectures[0] if architectures else None
     qwen_mtp = speculative and arch in _QWEN35_ARCHS
     if not qwen_mtp:
