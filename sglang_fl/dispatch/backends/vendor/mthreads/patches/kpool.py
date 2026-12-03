@@ -4,6 +4,7 @@
 import ast
 
 from ._function_patch import install_body_patches
+from .kpool_query_shard import shard_ragged_kpool_queries
 from .kpool_short_paged import short_paged_topk_on_musa
 
 
@@ -192,7 +193,11 @@ def apply_kpool_patches() -> None:
                 is_musa,
             ),
             (kpool_plan.init_pooled_paged_mqa_metadata, _musa_paged_metadata, is_musa),
-            (kpool_plan.update_pooled_paged_mqa_metadata, _musa_paged_metadata, is_musa),
+            (
+                kpool_plan.update_pooled_paged_mqa_metadata,
+                _musa_paged_metadata,
+                is_musa,
+            ),
             (kpool_plan.update_kpool_write_plan, _musa_write_plan, is_musa),
             (
                 dsa_metadata_manager.DSAMetadataManagementMixin._copy_base_replay_buffers,
@@ -213,6 +218,13 @@ def apply_kpool_patches() -> None:
             short_paged_topk_on_musa,
             HookType.AROUND,
         )
+        if hasattr(indexer, "_get_topk_ragged_kpool_plan"):
+            HookRegistry.register(
+                "sglang.srt.layers.attention.dsa.dsa_indexer_kpool."
+                "IndexerKPool._get_topk_ragged_kpool_plan",
+                shard_ragged_kpool_queries,
+                HookType.AROUND,
+            )
         HookRegistry.register(
             "sglang.kernels.ops.quantization.hadamard.hadamard_transform",
             _hadamard_on_musa,

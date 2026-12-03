@@ -9,6 +9,10 @@ import torch
 from sglang_fl.dispatch import resolve_op
 
 from ._function_patch import install_body_patch, install_body_patches
+from .dsa_fa3_slot_plan import build_dsa_fa3_slot_plan, remap_dsa_fa3_slots
+from .dsa_query_parallel import forward_query_parallel_dsa
+from .kpool_query_shard import LocalKPoolTopK
+from .nextn_prefill_tail import _plan_for, forward_tail_dsa
 
 
 def _uses_packed_nope(backend, cache, q_nope, page_size):
@@ -77,7 +81,10 @@ def _forward_fa3(
         dequantize = resolve_op("dequantize_dsa_fa3_kv")
         if page_table.numel() < kv_cache.shape[0]:
             kv_cache, page_table = _gather_for_graph(
-                backend, kv_cache, page_table.contiguous(), q_nope.shape[-1],
+                backend,
+                kv_cache,
+                page_table.contiguous(),
+                q_nope.shape[-1],
                 dequantize,
             )
         else:
@@ -108,38 +115,69 @@ def _forward_fa3_extend(backend, batch, metadata, **args):
     cache = args["kv_cache"]
     pages = args["page_table"]
     query = args["q_nope"]
+    table = metadata.page_table_1
+    lengths = metadata.cache_seqlens_int32
+    capacity = cache.shape[0]
     if (
         _uses_packed_nope(backend, cache, query, args["page_size"])
-        and query.shape[0] > 4096
-        and pages.numel() >= cache.shape[0]
+        and query.shape[0] > 0
         and batch.forward_mode is ForwardMode.EXTEND
         and backend.dsa_index_kpool > 1
         and backend.dcp_size == 1
         and backend.hisparse_coordinator is None
         and backend._kv_shard_pool is None
+        and table is not None
+        and table.shape[0] == lengths.numel()
+        and (pages.numel() >= capacity or table.numel() + 1 < pages.numel())
         and not torch.musa.is_current_stream_capturing()
     ):
+        # P's breakable graph executes DSA attention in an eager segment.
+        # Its metadata owner is refreshed before each replay, and shared by layers.
         cached = getattr(backend, "_fl_fa3_compact_layout", None)
-        if cached is None or cached[0]() is not metadata:
-            table = metadata.page_table_1
-            lengths = batch.seq_lens_cpu.tolist()
-            if table.shape[0] != len(lengths) or max(lengths) > table.shape[1]:
-                raise ValueError("FA3 request slot table does not cover its sequences")
-            reachable = [row[:n] for row, n in zip(table, lengths, strict=True)]
-            zero = table.new_zeros(1)
-            slots = torch.unique(torch.cat([zero, *reachable]), sorted=True)
-            inverse = resolve_op("index_dsa_fa3_slots")(slots, cache.shape[0])
-            cached = (ref(metadata), slots, inverse)
+        if cached is None or cached[0]() is not metadata or cached[1] != capacity:
+            plan = build_dsa_fa3_slot_plan(table, lengths, capacity)
+            cached = (ref(metadata), capacity, plan)
             backend._fl_fa3_compact_layout = cached
-        _, slots, inverse = cached
-        args["kv_cache"] = resolve_op("dequantize_dsa_fa3_kv")(cache, slots)
-        args["page_table"] = resolve_op("remap_dsa_fa3_slots")(pages, inverse)
+        slots, inverse, active_count = cached[2]
+        args["kv_cache"] = resolve_op("dequantize_dsa_fa3_kv")(
+            cache,
+            slots,
+            active_count=active_count,
+        )
+        if isinstance(pages, LocalKPoolTopK):
+            if _plan_for(batch, query) is None:
+                return forward_query_parallel_dsa(
+                    backend,
+                    metadata,
+                    args,
+                    layout="blocks",
+                    minimum_rows=4096,
+                    remap=lambda rows: remap_dsa_fa3_slots(rows, inverse),
+                )
+            pages = pages.materialize()
+        args["page_table"] = remap_dsa_fa3_slots(pages, inverse)
+        tail = forward_tail_dsa(backend, batch, args)
+        if tail is not None:
+            return tail
+        return forward_query_parallel_dsa(
+            backend,
+            metadata,
+            args,
+            layout="blocks",
+            minimum_rows=4096,
+        )
+    if isinstance(pages, LocalKPoolTopK):
+        args["page_table"] = pages.materialize()
+    tail = forward_tail_dsa(backend, batch, args)
+    if tail is not None:
+        return tail
     return backend._forward_fa3(**args)
 
 
 def _route_fa3_extend(body, callback):
     matches = [
-        node for node in ast.walk(ast.Module(body=body, type_ignores=[]))
+        node
+        for node in ast.walk(ast.Module(body=body, type_ignores=[]))
         if isinstance(node, ast.Return)
         and isinstance(node.value, ast.Call)
         and ast.unparse(node.value.func) == "self._forward_fa3"
@@ -160,8 +198,10 @@ def _trim_fa3_decode_rows(batch, metadata, backend, q_nope, q_rope, topk_indices
     from sglang.srt.layers.attention.dsa_backend import _trim_trtllm_decode_dp_padding
 
     padding_mode = batch.dp_padding_mode
-    if backend == "fa3" and q_nope.device.type == "musa" and (
-        padding_mode is not None and padding_mode.is_max_len()
+    if (
+        backend == "fa3"
+        and q_nope.device.type == "musa"
+        and (padding_mode is not None and padding_mode.is_max_len())
     ):
         planned_rows = metadata.page_table_1.shape[0]
         if batch._original_batch_size == planned_rows < q_nope.shape[0]:
@@ -177,7 +217,8 @@ def _route_fa3_decode_padding(body, callback):
         index
         for index, node in enumerate(body)
         if isinstance(node, ast.If)
-        and ast.unparse(node) == (
+        and ast.unparse(node)
+        == (
             "if topk_indices is not None:\n"
             "    topk_indices = self._pad_topk_indices(topk_indices, q_nope.shape[0])"
         )
@@ -191,7 +232,7 @@ def _route_fa3_decode_padding(body, callback):
     ]
     if len(gather_points) != 1 or len(returns) != 1:
         return False
-    body[gather_points[0]:gather_points[0]] = ast.parse(
+    body[gather_points[0] : gather_points[0]] = ast.parse(
         "q_nope, q_rope, topk_indices, _fl_decode_pad = "
         f"{callback}(forward_batch, metadata, dsa_impl, q_nope, q_rope, topk_indices)"
     ).body
@@ -212,7 +253,8 @@ def _clamp_non_dense_pages(page_table):
 
 def _route_kpool_page_clamp(body, callback):
     matches = [
-        node for node in ast.walk(ast.Module(body=body, type_ignores=[]))
+        node
+        for node in ast.walk(ast.Module(body=body, type_ignores=[]))
         if isinstance(node, ast.Assign)
         and ast.unparse(node) == "page_table = page_table.clamp(min=0)"
     ]
@@ -239,9 +281,19 @@ def apply_dsa_fa3_patches() -> None:
 
     target = DeepseekSparseAttnBackend
     if tuple(signature(target._forward_fa3).parameters) != (
-        "self", "q_rope", "kv_cache", "v_head_dim", "q_nope", "page_table",
-        "cache_seqlens", "cu_seqlens_q", "cu_seqlens_k", "max_seqlen_q",
-        "sm_scale", "logit_cap", "page_size",
+        "self",
+        "q_rope",
+        "kv_cache",
+        "v_head_dim",
+        "q_nope",
+        "page_table",
+        "cache_seqlens",
+        "cu_seqlens_q",
+        "cu_seqlens_k",
+        "max_seqlen_q",
+        "sm_scale",
+        "logit_cap",
+        "page_size",
     ):
         return
     if install_body_patches(
@@ -251,7 +303,8 @@ def apply_dsa_fa3_patches() -> None:
         )
     ):
         HookRegistry.register(
-            "sglang.srt.layers.attention.dsa_backend.DeepseekSparseAttnBackend._forward_fa3",
+            "sglang.srt.layers.attention.dsa_backend."
+            "DeepseekSparseAttnBackend._forward_fa3",
             _forward_fa3,
             HookType.AROUND,
         )
