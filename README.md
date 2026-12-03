@@ -162,20 +162,20 @@ cd FlagCX && make USE_NVIDIA=1  # or USE_ASCEND=1, USE_MUSA=1
 export FLAGCX_PATH="$PWD"
 ```
 
-#### Optional MUSA EAGLE verifier
+#### MUSA operators for GLM-5.3 Flash
 
-The GLM-5.3 Flash hooks require SGLang's upstream `glm5_next` model
-implementation. SGLang v0.5.23 is the validated model runtime.
-For the optional MUSA EAGLE verifier, install the compatible
-FlagGems-sglang operator build into the same environment:
+The GLM-5.3 Flash hooks target the upstream `glm5_next` implementation in
+SGLang v0.5.23. Install this fixed FlagGems-sglang revision into the same
+environment for the GLM operator providers, including KPool, FP8 MoE, and
+the EAGLE verifier:
 
 ```bash
-pip install --no-deps "flaggems-sglang @ git+https://github.com/flagos-ai/FlagGems-sglang.git@07a3d6b12e66b8ca90433acff01aa13ecb8d925c"
+pip install --no-deps "flaggems-sglang @ git+https://github.com/CherryLemon/FlagGems-sglang.git@79db56428507e9f648498322130484de0978d47c"
 ```
 
-The plugin checks the SGLang call sites at startup and uses the operator for
-width-four, top-1 greedy verification. Other layouts, simulated acceptance,
-and installations without the optional operator use SGLang's native verifier.
+The plugin checks the SGLang call sites at startup. EAGLE's width-four,
+top-1 greedy verification can use the new provider. Other layouts and
+simulated acceptance keep SGLang's native verifier.
 
 #### Running with Empty Install
 
