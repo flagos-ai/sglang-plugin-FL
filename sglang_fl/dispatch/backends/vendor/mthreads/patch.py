@@ -346,8 +346,8 @@ def _patch_gdn_packed_decode_precision() -> None:
 def _apply_glm53_patches() -> None:
     from .patches.decode_hicache import setup_decode_hicache
     from .patches.decode_storage_admission import setup_decode_storage_admission
-    from .patches.dsa_fa3 import apply_dsa_fa3_patches
     from .patches.deepep_init import setup_deepep_init
+    from .patches.dsa_fa3 import apply_dsa_fa3_patches
     from .patches.eagle_greedy import apply_eagle_greedy_patch
     from .patches.fp8_cache_scale import apply_fp8_cache_scale_patch
     from .patches.fp8_prefill_moe import setup_fp8_prefill_moe
@@ -360,6 +360,7 @@ def _apply_glm53_patches() -> None:
     from .patches.lm_head import apply_lm_head_patch
     from .patches.mamba_snapshot import apply_mamba_snapshot_patches
     from .patches.masked_swiglu import setup_masked_swiglu
+    from .patches.mhc_input_scatter import setup_musa_mhc_input_scatter
     from .patches.mhc_post import setup_mhc_post
     from .patches.moe_router import setup_moe_router
     from .patches.pd_interlock import apply_pd_interlock_patches
@@ -387,6 +388,7 @@ def _apply_glm53_patches() -> None:
     apply_mamba_snapshot_patches()
     setup_masked_swiglu()
     setup_mhc_post()
+    setup_musa_mhc_input_scatter()
     setup_moe_router()
     apply_pd_interlock_patches()
     setup_prefill_cache()
