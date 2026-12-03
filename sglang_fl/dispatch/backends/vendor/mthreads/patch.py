@@ -358,6 +358,7 @@ def _apply_glm53_patches() -> None:
     from .patches.group_quant import setup_group_quant
     from .patches.hc_prenorm import apply_hc_prenorm_patch
     from .patches.hicache_direct_io import apply_hicache_direct_io_patch
+    from .patches.hicache_host_alloc import setup_hicache_host_alloc
     from .patches.inductor_bench import apply_inductor_bench_patch
     from .patches.kpool import apply_kpool_patches
     from .patches.kda_verify_launch import setup_kda_verify_launch
@@ -369,6 +370,7 @@ def _apply_glm53_patches() -> None:
     from .patches.moe_router import setup_moe_router
     from .patches.nextn_prefill_tail import install_nextn_prefill_tail
     from .patches.pd_interlock import apply_pd_interlock_patches
+    from .patches.pcp_reorder_rows import setup_pcp_reorder
     from .patches.prefill_cache import setup_prefill_cache
     from .patches.prefill_chunk_limit import apply_prefill_chunk_limit_patch
     from .patches.prefill_graph import setup_prefill_capture_scope
@@ -392,6 +394,7 @@ def _apply_glm53_patches() -> None:
     setup_group_quant()
     apply_hc_prenorm_patch()
     apply_hicache_direct_io_patch()
+    setup_hicache_host_alloc()
     apply_inductor_bench_patch()
     apply_kpool_patches()
     setup_kda_verify_launch()
@@ -403,6 +406,7 @@ def _apply_glm53_patches() -> None:
     setup_moe_router()
     install_nextn_prefill_tail()
     apply_pd_interlock_patches()
+    setup_pcp_reorder()
     setup_prefill_cache()
     apply_prefill_chunk_limit_patch()
     apply_radix_checkpoint_patch()

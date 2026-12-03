@@ -82,6 +82,7 @@ def register_builtins(registry) -> None:
         _flaggems_sglang_impl("moe_topk_from_router_logits", is_avail),
         _flaggems_sglang_impl("moe_topk_from_sigmoid_scores", is_avail),
         _flaggems_sglang_impl("per_token_group_quant_fp8_row_major", is_avail),
+        _flaggems_sglang_impl("pcp_reorder_rows", is_avail),
         _flaggems_sglang_impl("make_fp8_eager_prefill_moe_workspace", is_avail),
         _flaggems_sglang_impl("fp8_eager_prefill_moe", is_avail),
         _flaggems_sglang_impl("compact_fp8_verify_moe_routing", is_avail),
