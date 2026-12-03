@@ -6,8 +6,12 @@ import gc
 import pytest
 import torch
 
+from sglang_fl.dispatch.backends.vendor.mthreads.patches._hicache_d2h_2d import (
+    wrap_page_first_direct_d2h,
+)
 from sglang_fl.dispatch.backends.vendor.mthreads.patches.hicache_host_alloc import (
     _allocate_registered_musa_host_pool,
+    registered_host_geometry,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -25,9 +29,33 @@ def test_registered_host_pool_lives_with_view():
     assert view.is_pinned(device="musa")
     view.copy_(torch.arange(128, dtype=torch.uint8))
     device = torch.empty_like(view, device="musa")
-    device.copy_(view, non_blocking=True)
+    for offset in (0, 64):
+        device[offset : offset + 64].copy_(
+            view[offset : offset + 64], non_blocking=True
+        )
     torch.musa.synchronize()
     assert device.cpu().tolist() == list(range(128))
+
+
+def test_coalesced_writeback_respects_registration_boundary():
+    page = 4 * 1024**2
+    host = _allocate_registered_musa_host_pool(
+        (2, 2, page // 2), torch.uint8, page * 2, page
+    )
+    sources = [
+        torch.full((2, page // 2), fill, device="musa", dtype=torch.uint8)
+        for fill in (17, 71)
+    ]
+    pages = torch.arange(2, dtype=torch.int64)
+
+    def scalar(*_args):
+        pytest.fail("aligned registered pages should use split 2D copies")
+
+    transfer = wrap_page_first_direct_d2h(scalar, registered_host_geometry)
+    transfer(sources, [host], pages, pages, 1)
+    torch.musa.synchronize()
+    for layer, source in enumerate(sources):
+        torch.testing.assert_close(host[:, layer], source.cpu(), rtol=0, atol=0)
 
 
 def test_host_registration_failure_unwinds_before_propagating(monkeypatch):

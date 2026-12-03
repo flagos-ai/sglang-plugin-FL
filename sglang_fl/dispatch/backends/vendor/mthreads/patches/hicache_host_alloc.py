@@ -17,9 +17,20 @@ import torch
 logger = logging.getLogger(__name__)
 _MUSA_HOST_REGISTER_CHUNK_BYTES = 256 * 1024**2
 _MUSA_HOST_BUFFER_ALIGNMENT = 2 * 1024**2
+_registration_chunks = {}
 
 
-def _unregister_musa_host_ranges(runtime, device_index, addresses, _backing):
+def registered_host_geometry(tensor):
+    """Return the byte offset and registration span for this storage."""
+    start = tensor.untyped_storage().data_ptr()
+    chunk_bytes = _registration_chunks.get(start)
+    if chunk_bytes is not None:
+        return tensor.data_ptr() - start, chunk_bytes
+    return None
+
+
+def _unregister_musa_host_ranges(runtime, device_index, start, addresses, _backing):
+    _registration_chunks.pop(start, None)
     # Keep the mmap backing alive until the driver has released each registration.
     with torch.musa.device(device_index):
         for address in reversed(addresses):
@@ -47,6 +58,7 @@ def _allocate_registered_musa_host_pool(dims, dtype, nbytes, chunk_bytes):
         _unregister_musa_host_ranges,
         runtime,
         torch.musa.current_device(),
+        start + offset,
         addresses,
         backing,
     )
@@ -64,7 +76,9 @@ def _allocate_registered_musa_host_pool(dims, dtype, nbytes, chunk_bytes):
                     f"of {nbytes}: {status}"
                 )
             addresses.append(address)
-        return data[:nbytes].view(dtype).view(dims)
+        result = data[:nbytes].view(dtype).view(dims)
+        _registration_chunks[start + offset] = chunk_bytes
+        return result
     except BaseException:
         release()
         raise
