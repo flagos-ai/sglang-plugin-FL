@@ -571,7 +571,7 @@ def _setup_flaggems(config: dict = None):
 # ─── Vendor-specific sglang patches ───────────────────────────────────────────
 
 
-def _apply_vendor_patches() -> None:
+def _apply_vendor_patches(config=None, *, oot_enabled=True) -> None:
     """Import vendor/<vendor_name>/patch.py to apply vendor monkey-patches
     on sglang internals. Called last in load_plugin(), after every sglang_fl
     layer (FlagGems ATen, dispatch system, AROUND hooks, communicator).
@@ -590,7 +590,9 @@ def _apply_vendor_patches() -> None:
 
     module = f"sglang_fl.dispatch.backends.vendor.{info.vendor_name}.patch"
     try:
-        importlib.import_module(module)
+        patch_module = importlib.import_module(module)
+        if info.vendor_name == "thead" and oot_enabled:
+            patch_module.patch_dsv4_prefill_selection(config)
         logger.info("vendor patch loaded: %s", module)
     except ImportError:
         if info.vendor_name == "iluvatar":
@@ -1127,7 +1129,7 @@ def load_plugin():
     _setup_communicator_hooks()
 
     # 5. Vendor-specific patches — final overlay on top of all sglang_fl layers
-    _apply_vendor_patches()
+    _apply_vendor_patches(config, oot_enabled=oot_enabled)
 
     # 6. FlagCX PD-disaggregation transfer backend. the FlagCX connector itself is
     #    imported lazily, when the user actually selects this backend.

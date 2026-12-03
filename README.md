@@ -186,6 +186,8 @@ python -m sglang.launch_server \
 
 **Why empty install?** In short, SGLang's default `pyproject.toml` hard-pins `torch==2.11.0`, `torchao`, `flashinfer`, etc., which conflicts with vendor-specific PyTorch. Empty install strips these out, letting each vendor bring their own torch.
 
+T-Head 810E DeepSeek V4.1 Prefill setup is covered in the [T-Head guide](docker/thead/README.md).
+
 ### Download Models
 
 ```bash
