@@ -45,6 +45,7 @@ container_options: >-
   --hostname sglang-plugin-fl
   -e HF_HUB_OFFLINE=1
   -e TRANSFORMERS_OFFLINE=1
+  -e SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1
   --shm-size=64g
   --ulimit memlock=-1
   --ulimit stack=67108864
