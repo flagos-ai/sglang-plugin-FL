@@ -4,34 +4,22 @@
 CI image on the Ascend operations Runtime (`flagos-runtime-ascend-cann9.2.1-910c`,
 moving tag `2.3.0`, resolved to a digest at build time): the Runtime base, the
 vendor `sgl_kernel_npu` package copied from the previous CI image, and one uv
-resolver install of `sglang[srt_empty,runtime_common]` and `sglang_fl[ascend]`.
-The image sets no environment variable.
+resolver install of `sglang[srt_empty,runtime_common]`, `sglang_fl[ascend]`
+and the pinned `pytest` a bare container needs. The image sets no environment
+variable.
 
 ## The sgl_kernel_npu gap
 
 The Runtime ships no `sgl_kernel_npu` wheel. SGLang 0.5.18 imports it
-module-level while loading the NPU attention backends and the MoE top-k, so
-the plugin wheel carries the gap (`vendor/ascend/`). The image itself carries
-the vendor `sgl_kernel_npu` (see [Vendor sgl_kernel_npu](#vendor-sgl_kernel_npu));
-a real wheel always wins over the placeholder, so the guard and the fallbacks
-below only act in an image without it:
-
-- `import_guard.py` — a placeholder finder (real wheel always wins) that lets
-  the imports succeed; unknown operators fail loudly when called;
-- `sgl_kernel_npu_fallbacks.py` — real implementations for the operators the
-  CI matrix calls: SGLang's own Triton GDN kernels (chunk, gating, fused
-  decode) and plain-PyTorch `l1_norm` / `npu::causal_conv1d`;
-- `early.py` — installs both during platform discovery, before SGLang imports
-  its layers.
-
-Not implemented, by the same policy as Hygon: the MTP/speculative operators
-(`fused_gdn_gating_kernel_without_sigmoid`, `causal_conv1d_verify`,
-`mamba_state_update_triton`, the `kda_*` family, `solve_tril`). The Ascend CI
-matrix (`tests/platforms/ascend.yaml`) is nograph eager without MTP and does
-not reach them; the placeholder raises on first use instead of mis-answering.
-`torchair` (graph mode only) is likewise absent on this Runtime; every CI
-case runs `*_nograph` and the plugin's compile-backend hook raises loudly if
-graph mode is requested. Both gaps are Runtime-owned.
+module-level while loading the NPU attention backends and the MoE top-k. The
+image closes the gap by carrying the vendor `sgl_kernel_npu`
+(see [Vendor sgl_kernel_npu](#vendor-sgl_kernel_npu)); the plugin wheel stays
+byte-identical to the target branch — per the owner's 2026-12-03 ruling it
+ships no placeholder, guard or fallback code, because with the real wheel
+present none of that machinery can ever trigger. An image without the wheel
+fails at the eager import exactly as upstream behaves. `torchair` (graph mode
+only) is likewise absent on this Runtime; every CI case runs `*_nograph`.
+Both gaps are Runtime-owned.
 
 ## Build
 
@@ -75,7 +63,7 @@ verification scripts are not part of the repository.
 | `/opt/flagtree` compiler slot (`BASH_ENV=/etc/bash_env.sh` sources it into `sys.path`) | Runtime | exported by every non-interactive bash; the test steps declare `shell: bash` because container steps default to `sh` |
 | CANN / torch_npu / FlagGems / FlagCX / shmem | Runtime | printed by the job-time verifier, never pinned |
 | plugin activation | tests | SGLang entry points, loaded once `torch_npu` reports devices |
-| `sgl_kernel_npu` | image | vendor package copied from the previous CI image at build time; the plugin's placeholder + fallbacks (`vendor/ascend/`) only act without it |
+| `sgl_kernel_npu` | image | vendor package copied from the previous CI image at build time; the plugin wheel is byte-identical to the target branch and ships no placeholder or fallback |
 | HF offline switches | CI | `.github/configs/ascend.yml`, `container_options` |
 
 At job time `.github/scripts/ascend/setup.sh` installs the pinned test runner

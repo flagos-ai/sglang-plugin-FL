@@ -33,6 +33,8 @@ EXPECTED_ENTRY_POINTS = {
     "sglang.srt.platforms": ("sglang_fl", "sglang_fl:activate_platform"),
     "sglang.srt.plugins": ("sglang_fl", "sglang_fl:load_plugin"),
 }
+
+
 def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -113,7 +115,9 @@ def vendor_kernel_failures() -> list[str]:
     try:
         version = metadata.version("sgl-kernel-npu")
     except metadata.PackageNotFoundError:
-        return ["sgl-kernel-npu is not installed: the image must carry the vendor kernel"]
+        return [
+            "sgl-kernel-npu is not installed: the image must carry the vendor kernel"
+        ]
     print(f"[ascend-env] sgl_kernel_npu: real distribution {version}")
     return []
 
