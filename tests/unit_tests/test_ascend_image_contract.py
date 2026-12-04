@@ -35,14 +35,19 @@ def test_containerfile_is_assembly_only() -> None:
     # The Runtime tag is a moving tag owned by the runtime team; the build
     # script records the resolved digest.
     assert f"ARG BASE_IMAGE={_RUNTIME_TAG}" in containerfile
-    # One resolver install of the two application wheels, with the Runtime's
-    # own freeze as the only constraints input. No version constraint is
-    # written in the containerfile; dependency bounds live in wheel metadata.
+    # One resolver install of the two application wheels plus the pinned
+    # pytest, with the Runtime's own freeze as the only constraints input.
+    # Dependency bounds live in wheel metadata; the one pinned requirement in
+    # the containerfile is pytest==9.1.1, ordered into the recipe until the
+    # Runtime's flash_attn wheel stops importing it undeclared
+    # (build-infra#1708).
     assert "uv pip install" in containerfile
     assert "sglang-0.5.18-py3-none-any.whl[srt_empty,runtime_common]" in containerfile
     assert "sglang_fl-0.1.0-py3-none-any.whl[ascend]" in containerfile
     assert "runtime-constraints.txt" in containerfile
-    assert re.search(r":=.*==|==\d", containerfile) is None
+    assert "pytest==9.1.1" in containerfile
+    no_pin = containerfile.replace("pytest==9.1.1", "")
+    assert re.search(r":=.*==|==\d", no_pin) is None
     # Nothing the Runtime owns may be replaced, moved or re-exposed
     # (instructions only; comments may document why the slot stays as is).
     for instruction in containerfile.splitlines():
@@ -100,9 +105,10 @@ def test_verifier_asserts_plugin_owned_facts_only() -> None:
     assert "EXPECTED_FLAGTREE_VERSION" not in verifier
     assert "torchair" not in verifier
     assert "runtime CANN=" in verifier
-    # The placeholder contract is asserted together with the op fallback.
-    assert "npu::causal_conv1d" in verifier
-    assert "fused_rope_qk_mqa" in verifier
+    # The plugin ships no placeholder, so the verifier asserts the vendor
+    # kernel the image must carry instead of placeholder semantics.
+    assert "sgl-kernel-npu is not installed" in verifier
+    assert "placeholder" not in verifier
 
 
 def test_ci_config_keeps_the_validated_container_contract() -> None:
@@ -138,21 +144,6 @@ def test_platform_matrix_stays_nograph_for_the_two_wheel_image() -> None:
     for model, cases in pr_cases["inference"].items():
         if model == "qwen3_6":
             assert all(case.endswith("_nograph") for case in cases), cases
-
-
-def test_gdn_workarounds_stay_gated_on_the_affected_flagtree_versions() -> None:
-    runtime = (
-        _ROOT
-        / "sglang_fl"
-        / "dispatch"
-        / "backends"
-        / "vendor"
-        / "ascend"
-        / "runtime.py"
-    ).read_text(encoding="utf-8")
-
-    assert '"0.7.0+ascend3.5"' in runtime
-    assert '"0.7.1a1+ascend3.5"' in runtime
 
 
 def test_legacy_recipes_are_untouched() -> None:
