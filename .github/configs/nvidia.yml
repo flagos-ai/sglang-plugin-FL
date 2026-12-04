@@ -3,9 +3,13 @@
 
 platform: nvidia
 
-# Docker image built from docker/cuda/containerfile. Keep the SGLang version in
-# the tag so an old 0.5.11 image cannot be mistaken for the 0.5.18 CI runtime.
-ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl:0.2.0-cuda-sglang0.5.18-ci
+# SGLang 0.5.18 two-wheel image: the NVIDIA operations Runtime plus the
+# SGLang wheel and sglang_fl[nvidia], assembled by
+# docker/cuda/runtime-0.5.18.containerfile (docker/cuda/README.md). The
+# image is about 20 GB; a cold runner spends most of an hour pulling it.
+test_timeout: 180
+
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:41205279031d01c0330d3141839dc5fcb358438c3588b4b1cb47cff8d4bbfec7
 
 # Runner labels for this hardware
 runner_labels:
