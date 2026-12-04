@@ -3,6 +3,7 @@ from __future__ import annotations
 import concurrent.futures
 import ctypes
 import dataclasses
+import inspect
 import logging
 import os
 import struct
@@ -14,6 +15,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 import numpy.typing as npt
 
+from sglang.srt.disaggregation import utils as pd_utils
 from sglang.srt.disaggregation.base.conn import KVArgs, KVPoll, StateType
 from sglang.srt.disaggregation.common.conn import (
     CommonKVBootstrapServer,
@@ -79,6 +81,16 @@ except ImportError:
 
 
 logger = logging.getLogger(__name__)
+_COMMON_SENDER_PARAMS = inspect.signature(CommonKVSender.__init__).parameters
+_COMMON_SENDER_HAS_DEST_RANKS = "dest_tp_ranks" in _COMMON_SENDER_PARAMS
+_COMMON_SENDER_HAS_ROUTED_RANK = (
+    "req_has_disagg_prefill_dp_rank" in _COMMON_SENDER_PARAMS
+)
+_DSA_STATE = StateType.__members__.get("DSA", StateType.__members__.get("NSA"))
+_DSA_TAIL_STATE = StateType.__members__.get("DSA_TAIL")
+_MAMBA_SLICE_BYTE_BLOCKS = getattr(
+    pd_utils, "compute_mamba_state_slice_byte_blocks", None
+)
 
 
 class KVTransferError(Exception):
@@ -225,6 +237,7 @@ class FlagcxKVManager(CommonKVManager):
         is_mla_backend: Optional[bool] = False,
     ):
         super().__init__(args, disaggregation_mode, server_args, is_mla_backend)
+        self.is_hybrid_mla_backend = getattr(args, "is_hybrid_mla_backend", False)
         self._metric_labels = {
             "model_name": server_args.served_model_name,
             "engine_type": DisaggregationMode.to_engine_type(
@@ -677,7 +690,7 @@ class FlagcxKVManager(CommonKVManager):
         layers_params = None
 
         # Decode pp size should be equal to prefill pp size or 1
-        if self.is_mla_backend:
+        if self.is_mla_backend or self.is_hybrid_mla_backend:
             src_kv_ptrs, dst_kv_ptrs, layers_current_pp_stage = (
                 self.get_mla_kv_ptrs_with_pp(src_data_ptrs, dst_data_ptrs)
             )
@@ -1058,9 +1071,11 @@ class FlagcxKVManager(CommonKVManager):
             )
 
             if st == StateType.MAMBA:
+                conv_shard_groups = getattr(self.kv_args, "state_conv_shard_groups", [])
+                slice_outer_counts = getattr(self.kv_args, "state_slice_outer_counts", [])
                 if (
                     target_rank_registration_info is not None
-                    and self.attn_tp_size
+                    and getattr(self, "state_tp_size", self.attn_tp_size)
                     != target_rank_registration_info.dst_attn_tp_size
                 ):
                     rc = (
@@ -1076,6 +1091,8 @@ class FlagcxKVManager(CommonKVManager):
                             dst_dim_per_tensor,
                             target_rank_registration_info.dst_tp_rank,
                             target_rank_registration_info.dst_attn_tp_size,
+                            conv_shard_groups[i] if i < len(conv_shard_groups) else (),
+                            slice_outer_counts[i] if i < len(slice_outer_counts) else (),
                         )
                         or rc
                     )
@@ -1091,10 +1108,24 @@ class FlagcxKVManager(CommonKVManager):
                         )
                         or rc
                     )
-            elif st in (StateType.SWA, StateType.NSA):
+            elif st == _DSA_TAIL_STATE:
+                rc = (
+                    self._send_dsa_tail_state(
+                        req,
+                        src_data_ptrs,
+                        src_item_lens,
+                        dst_data_ptrs,
+                        dst_item_lens,
+                        indices,
+                        dst_indices,
+                    )
+                    or rc
+                )
+            elif st in (StateType.SWA, _DSA_STATE):
                 if (
                     target_rank_registration_info is not None
                     and not self.is_mla_backend
+                    and not self.is_hybrid_mla_backend
                     and self.attn_tp_size
                     != target_rank_registration_info.dst_attn_tp_size
                 ):
@@ -1126,6 +1157,34 @@ class FlagcxKVManager(CommonKVManager):
                     or rc
                 )
         return rc
+
+    def _send_dsa_tail_state(
+        self,
+        req: TransferInfo,
+        src_ptrs: list[int],
+        src_item_lens: list[int],
+        dst_ptrs: list[int],
+        dst_item_lens: list[int],
+        src_indices: list[int],
+        dst_indices: list[int],
+    ) -> int:
+        if len(src_indices) == len(dst_indices) == 0:
+            return 0
+        start = self.kv_args.prefill_start_layer
+        end = self.kv_args.prefill_end_layer
+        try:
+            blocks = pd_utils.build_dsa_tail_transfer_blocks(
+                src_ptrs,
+                src_item_lens,
+                pd_utils.slice_dsa_tail_dst_ptrs_for_pp(src_ptrs, dst_ptrs, start, end),
+                list(src_indices),
+                list(dst_indices),
+                pd_utils.slice_dsa_tail_dst_ptrs_for_pp(src_ptrs, dst_item_lens, start, end),
+            )
+        except ValueError as exc:
+            self.record_failure(req.room, f"DSA tail transfer: {exc}")
+            return -1
+        return self._transfer_data(req.flagcx_session_id, blocks)
 
     def _send_mamba_state(
         self,
@@ -1160,6 +1219,8 @@ class FlagcxKVManager(CommonKVManager):
         dst_state_dim_per_tensor: list[int],
         dst_tp_rank: int,
         dst_attn_tp_size: int,
+        conv_shard_groups=(),
+        slice_outer_counts=(),
     ):
         """Transfer Mamba states with TP slice support.
 
@@ -1188,7 +1249,8 @@ class FlagcxKVManager(CommonKVManager):
                 dst_mamba_index,
             )
 
-        local_tp_rank_in_group = self.kv_args.engine_rank % self.attn_tp_size
+        state_tp_size = getattr(self, "state_tp_size", self.attn_tp_size)
+        local_tp_rank_in_group = self.kv_args.engine_rank % state_tp_size
         dst_tp_rank_in_group = dst_tp_rank % dst_attn_tp_size
 
         transfer_blocks = []
@@ -1198,15 +1260,38 @@ class FlagcxKVManager(CommonKVManager):
             src_dim = src_state_dim_per_tensor[i]
             dst_dim = dst_state_dim_per_tensor[i]
 
+            if _MAMBA_SLICE_BYTE_BLOCKS is not None:
+                src_row = src_state_data_ptrs[i] + src_item_len * int(
+                    prefill_mamba_index[0]
+                )
+                dst_row = dst_state_ptr + dst_item_len * int(dst_mamba_index[0])
+                byte_blocks = _MAMBA_SLICE_BYTE_BLOCKS(
+                    src_item_len=src_item_len,
+                    dst_item_len=dst_item_len,
+                    src_dim=src_dim,
+                    dst_dim=dst_dim,
+                    outer_count=slice_outer_counts[i] if slice_outer_counts else 1,
+                    src_attn_tp_size=state_tp_size,
+                    dst_attn_tp_size=dst_attn_tp_size,
+                    dst_tp_rank_in_group=dst_tp_rank_in_group,
+                    local_tp_rank_in_group=local_tp_rank_in_group,
+                    conv_shard_groups=conv_shard_groups[i] if conv_shard_groups else None,
+                )
+                transfer_blocks.extend(
+                    (src_row + src_offset, dst_row + dst_offset, length)
+                    for src_offset, dst_offset, length in byte_blocks
+                )
+                continue
+
             # item_len = dim * trailing_dims_size, so trailing_dims_size = item_len / dim
             src_bytes_per_dim = src_item_len // src_dim
             dst_bytes_per_dim = dst_item_len // dst_dim
 
-            if self.attn_tp_size > dst_attn_tp_size:
+            if state_tp_size > dst_attn_tp_size:
                 # Multiple prefill ranks send to 1 decode rank
                 src_dim_start = 0
                 num_dims_to_send = src_dim
-                writers_per_decode = self.attn_tp_size // dst_attn_tp_size
+                writers_per_decode = state_tp_size // dst_attn_tp_size
                 local_writer_idx = local_tp_rank_in_group % writers_per_decode
                 dst_dim_start = local_writer_idx * src_dim
             else:
@@ -1313,11 +1398,20 @@ class FlagcxKVManager(CommonKVManager):
                         target_rank_registration_info: KVArgsRegisterInfo = (
                             self.decode_kv_args_table[req.flagcx_session_id]
                         )
-                        if len(kv_chunk.prefill_kv_indices) == 0:
+                        dst_tp_size = target_rank_registration_info.dst_attn_tp_size
+                        # Hybrid MLA replicates the KV page, while the linear state
+                        # still needs every source attention TP rank.
+                        skip_replicated_kv = (
+                            self.is_hybrid_mla_backend
+                            and self.attn_tp_size > dst_tp_size
+                            and self.attn_tp_rank % (self.attn_tp_size // dst_tp_size) != 0
+                        )
+                        if len(kv_chunk.prefill_kv_indices) == 0 or skip_replicated_kv:
                             ret = 0
-                        elif self.is_mla_backend or (
-                            self.attn_tp_size
-                            == target_rank_registration_info.dst_attn_tp_size
+                        elif (
+                            self.is_mla_backend
+                            or self.is_hybrid_mla_backend
+                            or self.attn_tp_size == dst_tp_size
                         ):
                             if target_rank_registration_info.enable_hisparse:
                                 ret = self.send_kvcache_hisparse(
@@ -1393,7 +1487,7 @@ class FlagcxKVManager(CommonKVManager):
 
                         if kv_chunk.is_last_chunk:
                             if kv_chunk.state_indices:
-                                self.maybe_send_extra(
+                                ret = self.maybe_send_extra(
                                     req,
                                     kv_chunk.state_indices,
                                     executor,
@@ -1401,11 +1495,14 @@ class FlagcxKVManager(CommonKVManager):
                                 )
 
                             # Only the last chunk we need to send the aux data
-                            ret = self.send_aux(
-                                req,
-                                kv_chunk.prefill_aux_index,
-                                target_rank_registration_info.dst_aux_ptrs,
-                            )
+                            if ret == 0:
+                                ret = self.send_aux(
+                                    req,
+                                    kv_chunk.prefill_aux_index,
+                                    target_rank_registration_info.dst_aux_ptrs,
+                                )
+                            else:
+                                flagcx_stats.record_failed_transfer(self._metric_labels)
                             polls.append(True if ret == 0 else False)
                             dst_ranks_infos.append(
                                 (req.endpoint, req.dst_port, req.room)
@@ -1712,12 +1809,20 @@ class FlagcxKVSender(CommonKVSender):
         mgr: FlagcxKVManager,
         bootstrap_addr: str,
         bootstrap_room: int,
-        dest_tp_ranks: List[int],
-        pp_rank: int,
+        dest_tp_ranks: Optional[List[int]] = None,
+        pp_rank: Optional[int] = None,
+        *,
+        req_has_disagg_prefill_dp_rank: bool = False,
     ):
-        super().__init__(mgr, bootstrap_addr, bootstrap_room, dest_tp_ranks, pp_rank)
-        self.conclude_state = None
-        self.init_time = time.time()
+        rank_args = {}
+        if _COMMON_SENDER_HAS_DEST_RANKS:
+            rank_args.update(dest_tp_ranks=dest_tp_ranks, pp_rank=pp_rank)
+        if _COMMON_SENDER_HAS_ROUTED_RANK:
+            rank_args["req_has_disagg_prefill_dp_rank"] = req_has_disagg_prefill_dp_rank
+        super().__init__(mgr, bootstrap_addr, bootstrap_room, **rank_args)
+        if _COMMON_SENDER_HAS_DEST_RANKS:
+            self.conclude_state = None
+            self.init_time = time.time()
 
     def pop_decode_prefix_len(self) -> int:
         return self.kv_mgr.req_to_decode_prefix_len.pop(self.bootstrap_room, 0)
@@ -1729,7 +1834,9 @@ class FlagcxKVSender(CommonKVSender):
         self,
         kv_indices: npt.NDArray[np.int32],
         state_indices: Optional[List] = None,
+        num_kv_tokens: Optional[int] = None,
     ):
+        # FlagCX copies whole physical pages, including the final partial page.
         index_slice = slice(self.curr_idx, self.curr_idx + len(kv_indices))
         self.curr_idx += len(kv_indices)
         is_last_chunk = self.curr_idx == self.num_kv_indices
@@ -1888,7 +1995,10 @@ class FlagcxKVReceiver(CommonKVReceiver):
         aux_index: Optional[int] = None,
         state_indices: Optional[List] = None,
         decode_prefix_len: Optional[int] = None,
+        destination: str = "device",
     ):
+        if destination != "device":
+            raise NotImplementedError("FlagCX KV transfer requires a device destination")
         if self.bootstrap_infos is None:
             self.kv_mgr.record_failure(
                 self.bootstrap_room,

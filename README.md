@@ -162,6 +162,21 @@ cd FlagCX && make USE_NVIDIA=1  # or USE_ASCEND=1, USE_MUSA=1
 export FLAGCX_PATH="$PWD"
 ```
 
+#### MUSA operators for GLM-5.3 Flash
+
+The GLM-5.3 Flash hooks target the upstream `glm5_next` implementation in
+SGLang v0.5.23. Install this fixed FlagGems-sglang revision into the same
+environment for the GLM operator providers, including KPool, FP8 MoE, and
+the EAGLE verifier:
+
+```bash
+pip install --no-deps "flaggems-sglang @ git+https://github.com/CherryLemon/FlagGems-sglang.git@79db56428507e9f648498322130484de0978d47c"
+```
+
+The plugin checks the SGLang call sites at startup. EAGLE's width-four,
+top-1 greedy verification can use the new provider. Other layouts and
+simulated acceptance keep SGLang's native verifier.
+
 #### Running with Empty Install
 
 Empty mode does not choose or install a platform's attention, fused-op, or communication packages. Prepare those packages as part of the vendor runtime stack and select an attention backend that has been verified on the target platform. Until FlagOS covers every required operator, keep the platform vendor backend enabled as the functional fallback:
