@@ -8,7 +8,7 @@ platform: thead
 # wheels, assembled by docker/thead/runtime-0.5.18.containerfile (build
 # procedure: docker/thead/README.md). The image sets no environment of its
 # own; the HF offline switches are enabled for CI via container_options below.
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:1bd8e8cbfb3ff602ac0a66819f96113c61cc38dbf8d1ab5574dbc8d86aea9cb1
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:08a5a2069dc15c6e39d8e89f0998be381de7a4bc209b064594cfff0b24485056
 
 # Runner labels for this hardware
 runner_labels:
@@ -45,6 +45,10 @@ container_options: >-
   --hostname sglang-plugin-fl
   -e HF_HUB_OFFLINE=1
   -e TRANSFORMERS_OFFLINE=1
+  # Upstream SGLang 0.5.18 asserts sglang-kernel >= 0.4.6.post1 on
+  # CUDA-like platforms; the vendor kernel is pinned 0.4.2.post2 until
+  # the vendor publishes a newer build.
+  -e SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1
   --shm-size=64g
   --ulimit memlock=-1
   --ulimit stack=67108864
