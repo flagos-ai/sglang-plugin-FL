@@ -12,6 +12,8 @@ def apply_hicache_direct_io_patch() -> None:
 
     from sgl_kernel import kvcacheio
 
+    from ._hicache_d2h_2d import wrap_page_first_direct_d2h
+
     # Stock SGLang only imports these bindings for CUDA, HIP or XPU. The
     # installed sgl-kernel MUSA extension implements the same copy contract.
     for pool in (mla, dsa, mamba):
@@ -22,3 +24,8 @@ def apply_hicache_direct_io_patch() -> None:
         ):
             if not hasattr(pool, name):
                 setattr(pool, name, getattr(kvcacheio, name))
+
+    for pool in (mla, dsa):
+        pool.transfer_kv_all_layer_direct_lf_pf = wrap_page_first_direct_d2h(
+            pool.transfer_kv_all_layer_direct_lf_pf
+        )
