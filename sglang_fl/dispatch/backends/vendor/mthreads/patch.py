@@ -363,6 +363,7 @@ def _apply_glm53_patches() -> None:
     from .patches.mhc_input_scatter import setup_musa_mhc_input_scatter
     from .patches.mhc_post import setup_mhc_post
     from .patches.moe_router import setup_moe_router
+    from .patches.nextn_prefill_tail import install_nextn_prefill_tail
     from .patches.pd_interlock import apply_pd_interlock_patches
     from .patches.prefill_cache import setup_prefill_cache
     from .patches.prefill_chunk_limit import apply_prefill_chunk_limit_patch
@@ -390,6 +391,7 @@ def _apply_glm53_patches() -> None:
     setup_mhc_post()
     setup_musa_mhc_input_scatter()
     setup_moe_router()
+    install_nextn_prefill_tail()
     apply_pd_interlock_patches()
     setup_prefill_cache()
     apply_prefill_chunk_limit_patch()
