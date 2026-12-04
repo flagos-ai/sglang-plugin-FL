@@ -10,10 +10,10 @@ setup.sh runs this program twice, around the pinned test-runner install:
 
 Only plugin-owned facts are asserted: the SGLang and sglang_fl wheels the
 image installs, the entry points SGLang resolves them by, no standalone
-triton distribution, and the plugin's sgl_kernel_npu placeholder with its
-``npu::causal_conv1d`` fallback registration. What the Runtime owns
-(CANN, torch_npu, FlagTree, FlagGems, FlagCX versions) is printed, never
-asserted -- the Runtime is read-only and may move under us.
+triton distribution, and the presence of the vendor sgl_kernel_npu
+distribution the image must carry. What the Runtime owns (CANN, torch_npu,
+FlagTree, FlagGems, FlagCX versions) is printed, never asserted -- the
+Runtime is read-only and may move under us.
 """
 
 from __future__ import annotations
@@ -33,14 +33,6 @@ EXPECTED_ENTRY_POINTS = {
     "sglang.srt.platforms": ("sglang_fl", "sglang_fl:activate_platform"),
     "sglang.srt.plugins": ("sglang_fl", "sglang_fl:load_plugin"),
 }
-# The plugin registers this schema through the sgl_kernel_npu fallbacks while
-# the placeholder is active (vendor/ascend/sgl_kernel_npu_fallbacks.py); the
-# GDN backend launches the op by it on every step.
-EXPECTED_CAUSAL_CONV1D_SCHEMA_PREFIX = (
-    "npu::causal_conv1d(Tensor x, Tensor weight, Tensor(a!) conv_states, "
-)
-
-
 def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -114,60 +106,16 @@ def wheel_origin_failures(plugin_root: Path) -> list[str]:
     return []
 
 
-def placeholder_failures() -> list[str]:
-    """Without an sgl_kernel_npu wheel the placeholder carries the GDN kernels."""
+def vendor_kernel_failures() -> list[str]:
+    """The two-wheel image must carry the real vendor sgl_kernel_npu."""
     from importlib import metadata
 
     try:
         version = metadata.version("sgl-kernel-npu")
     except metadata.PackageNotFoundError:
-        pass
-    else:
-        print(
-            f"[ascend-env] sgl_kernel_npu: real distribution {version}, "
-            "placeholder checks skipped"
-        )
-        return []
-
-    # Import the early hook the engine's platform activation runs: it both
-    # installs the placeholder and registers the causal-conv1d fallback, so
-    # the checks below see exactly the contract the engine gets.
-    from sglang_fl.dispatch.backends.vendor.ascend import early  # noqa: F401
-    from sglang_fl.dispatch.backends.vendor.ascend import import_guard
-
-    if "sgl_kernel_npu" not in import_guard.install_import_guards():
-        return ["the sgl_kernel_npu placeholder is not active"]
-
-    failures: list[str] = []
-    # The import statement is the path SGLang takes; a plain attribute access
-    # would only reach the generic call-fails-loudly placeholder.
-    import sgl_kernel_npu.fla.chunk as chunk
-    import sgl_kernel_npu.norm.l1_norm as l1_norm_module
-
-    if not callable(l1_norm_module.l1_norm):
-        failures.append("sgl_kernel_npu.norm.l1_norm.l1_norm must carry the fallback")
-    if not callable(chunk.chunk_gated_delta_rule_npu):
-        failures.append(
-            "sgl_kernel_npu.fla.chunk.chunk_gated_delta_rule_npu must carry the fallback"
-        )
-    # SGLang selects its rope fast path through try/except ImportError; the
-    # symbol must stay absent so the generic path takes over.
-    try:
-        from sgl_kernel_npu.norm import fused_rope_qk_mqa  # noqa: F401
-    except ImportError:
-        pass
-    else:
-        failures.append("fused_rope_qk_mqa must stay absent for SGLang's fallback")
-    import torch
-
-    try:
-        schema = str(torch.ops.npu.causal_conv1d.default._schema)
-    except (AttributeError, RuntimeError) as exc:
-        failures.append(f"npu::causal_conv1d is not registered: {exc}")
-    else:
-        if not schema.startswith(EXPECTED_CAUSAL_CONV1D_SCHEMA_PREFIX):
-            failures.append("npu::causal_conv1d schema mismatch: " + schema)
-    return failures
+        return ["sgl-kernel-npu is not installed: the image must carry the vendor kernel"]
+    print(f"[ascend-env] sgl_kernel_npu: real distribution {version}")
+    return []
 
 
 def _print_runtime_facts() -> None:
@@ -262,7 +210,7 @@ def verify(
     ]
     failures += entry_point_failures(collected_entry_points())
     failures += wheel_origin_failures(plugin_root)
-    failures += placeholder_failures()
+    failures += vendor_kernel_failures()
     if "triton" in after:
         failures.append(
             f"a standalone triton distribution is installed: {after['triton']}"
