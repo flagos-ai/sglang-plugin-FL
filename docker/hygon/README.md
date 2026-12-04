@@ -379,29 +379,20 @@ wheel 加一处审阅过的改动得到，一个版本号绑定一份内容：
 ### 当前 CI 镜像
 
 `.github/configs/hygon.yml` 的 `ci_image` 指向
-`harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:e4f9302b86c2bd28365a9b46bfd6d8adebb04efa8c5441a0c6a3dd5b6be05390`：
-镜像带厂商 `sgl_kernel`，`sglang_fl` 来自源提交 `ba908e9b`，两个派生 wheel 的内容与上表
-一致，基底是 Runtime
+`harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:8336247a3d22734f4838949d8e59eddcfd6b8186781a11f36b903930249ee779`：
+镜像带厂商 `sgl_kernel` 与 `pytest 9.1.1`，`sglang_fl` 来自源提交 `1ef18e06`，包代码与
+`dev/0.5.18` 逐文件一致（唯一差异 = `dispatch/config/hygon.yaml` 的 `masked_scatter_`
+黑名单 5 行），两个派生 wheel 的内容与上表一致，基底是 Runtime
 `sha256:cfa5a5a36086e0f377297182c9771fb9f3c070b629631ad1cd218989748815f4`（`2.3.0`
 标签在 2026-11-25 之后已移到别的构建，
 重建时用 `--build-arg BASE_IMAGE` 钉住该 digest）。真机证据见本 PR 最新提交的 run。
 
-### 插件自有的 kernel import guard
+### 插件不携带 kernel 占位机制
 
-HCU Runtime 没有 `sgl-kernel` / FlashInfer wheel，而 SGLang 0.5.18 加载层模块时会
-eager import 它们。镜像里带厂商 `sgl_kernel` 时 guard 不介入（见上节）；它和下面的
-fallback 对照表只在镜像不含 `sgl_kernel` 时起作用。Hygon 平台发现（`early.py`）在 `sys.meta_path` 末尾追加一个只响应
-`sgl_kernel`、`flashinfer` 两个根的 finder：真实已安装的包永远优先；
-`sgl_kernel.scalar_type` 永不伪造（SGLang 的纯 Python fallback 依赖那个 ImportError）；
-其它对象可 import，调用即抛 `RuntimeError`。镜像里没有任何 `.pth` 或物理 stub 包。
-
-占位模块只保证 import 成功，不提供实现：被调用的算子要靠 dispatch 表转到 HCU 实现。
-少数调用点不走 dispatch 表、直接调到占位模块——Triton fused-experts 的
-`moe_align_block_size` 和门控激活，以及 EAGLE/MTP 的 `fast_topk`、建树和贪心校验——
-由 `sgl_kernel_fallbacks.py` 的对照表顶上：`torch.topk`、FlagGems 的
-`moe_align_block_size`、SGLang 在非 CUDA 后端上自己选的 Triton kernel。真实安装的
-`sgl_kernel` 仍然优先，不被触碰。`tree_speculative_sampling_target_only` 没有对应的
-替代实现，带采样的 MTP 在 HCU 上仍会抛占位错误。
+按 2026-12-03 的裁定，镜像必须带厂商 `sgl_kernel`，插件代码与 `dev/0.5.18` 完全一致：
+原先的占位 import guard 和 `sgl_kernel_fallbacks.py` 对照表已从本分支移除——真实
+wheel 在场的镜像里它们没有任何触发条件。无 wheel 的环境会按 SGLang 原样在 eager
+import 处报 `ModuleNotFoundError`，这是上游缺陷路径的本来行为（见下表）。
 
 ### 剩余兼容债
 
@@ -417,4 +408,4 @@ fallback 对照表只在镜像不含 `sgl_kernel` 时起作用。Hygon 平台发
 | 派生 xgrammar wheel `0.2.1+flagos.hcu1` | 官方 0.2.1 wheel 在 Linux/x86_64 无条件要求 standalone triton，而 Runtime 的编译器是 `/opt/flagtree` 模块树且无 distribution metadata | run 44465620210：镜像内没有 triton distribution，`triton.__file__` 位于 `/opt/flagtree` 下 | xgrammar/upstream 或 FlagOS artifact owner | 发布 metadata 正确且不可变的 HCU wheel 后删除派生步骤 |
 | `--excludes triton`（暂留） | 无（过渡项） | 2026-11-23 多次真实索引重试停在 `flagos-pypi-hygon/simple/torch/` HTTP 500 | 本仓库 | 真实索引下无 excludes 的安装计划与有 excludes 的一致后删除 |
 | `--index-strategy unsafe-first-match` | `first-index` 在第一个带该包名的索引处即穷尽：Hygon index 有 `xgrammar` 但没有 `xgrammar==0.2.1`，报 `No solution found` | 真实 Runtime 上的 dry-run 对照：只改策略后 `Resolved 154 packages` | 本仓库 | FlagOS index 能完整提供闭包时再评估 |
-| 插件 import guard（不伪造 `sgl_kernel.scalar_type`） | `ModuleNotFoundError: No module named 'sgl_kernel.kvcacheio'`；伪造 scalar_type 后变成 `'function' object has no attribute 'uint4b8'` | CI run 43311162022 / job 131508435886（functional 失败） | SGLang / HCU kernel wheel owner | SGLang 改为 lazy/guarded import，或 HCU 提供经验证的真实 wheel |
+| 镜像携带的厂商 `sgl_kernel`（占位机制已移除） | 无 wheel 时 `ModuleNotFoundError: No module named 'sgl_kernel.kvcacheio'` 等 eager import 失败 | CI run 43311162022 / job 131508435886（functional 失败） | SGLang / HCU kernel wheel owner | SGLang 改为 lazy/guarded import，或 HCU 提供经验证的真实 wheel |
