@@ -34,6 +34,7 @@ mis = "mis"
 [default.extend-identifiers]
 # Exact upstream DeepGEMM scale-format identifier.
 DEEPGEMM_SCALE_UE8M0 = "DEEPGEMM_SCALE_UE8M0"
+scale_ue8m0 = "scale_ue8m0"
 # Recorded Hygon runtime commit; preserve the exact SHA in validation evidence.
 "8029ba2" = "8029ba2"
 
