@@ -39,7 +39,11 @@ def _try_mhc_post(x, residual, post, comb):
     capturing = torch.musa.is_current_stream_capturing()
     if capturing and rows not in warmed:
         return None
-    result = resolve_op("mhc_post_four_streams")(x, residual, post, comb)
+    try:
+        mhc_post = resolve_op("mhc_post_four_streams")
+    except RuntimeError:
+        return None
+    result = mhc_post(x, residual, post, comb)
     if not capturing:
         warmed.add(rows)
     return result

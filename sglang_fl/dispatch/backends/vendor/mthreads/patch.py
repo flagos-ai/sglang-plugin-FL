@@ -348,8 +348,11 @@ def _apply_glm53_patches() -> None:
     from .patches.decode_storage_admission import setup_decode_storage_admission
     from .patches.deepep_init import setup_deepep_init
     from .patches.dsa_fa3 import apply_dsa_fa3_patches
+    from .patches.dsa_multistep_metadata import apply_musa_dsa_multistep_metadata_patch
+    from .patches.eagle_draft_chain import setup_eagle_draft_chain
     from .patches.eagle_greedy import apply_eagle_greedy_patch
     from .patches.fp8_cache_scale import apply_fp8_cache_scale_patch
+    from .patches.fp8_eager_prefill_moe import setup_fp8_eager_prefill_moe
     from .patches.fp8_prefill_moe import setup_fp8_prefill_moe
     from .patches.graph_allocator import apply_graph_allocator_patch
     from .patches.group_quant import setup_group_quant
@@ -371,15 +374,20 @@ def _apply_glm53_patches() -> None:
     from .patches.prefill_graph import setup_prefill_capture_scope
     from .patches.radix_checkpoint import apply_radix_checkpoint_patch
     from .patches.swiglu_clamp import apply_swiglu_clamp_patch
+    from .patches.verify_moe_dispatch import setup_musa_verify_fp8_moe
 
     setup_decode_hicache()
     setup_decode_storage_admission()
     apply_dsa_fa3_patches()
+    apply_musa_dsa_multistep_metadata_patch()
     setup_deepep_init()
     apply_eagle_greedy_patch()
+    setup_eagle_draft_chain()
     apply_fp8_cache_scale_patch()
     setup_prefill_capture_scope()
     setup_fp8_prefill_moe()
+    setup_fp8_eager_prefill_moe()
+    setup_musa_verify_fp8_moe()
     apply_graph_allocator_patch()
     setup_group_quant()
     apply_hc_prenorm_patch()

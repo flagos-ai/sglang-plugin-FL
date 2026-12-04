@@ -27,7 +27,7 @@ def short_paged_topk_on_musa(original, indexer, metadata, device):
     from sglang.srt.environ import envs
     from sglang.srt.layers.attention.dsa.dsa_indexer_metadata import TopkTransformMethod
 
-    from sglang_fl.dispatch import resolve_op
+    from ._short_paged_indices import write_short_paged_indices
 
     if (
         torch.device(device).type != "musa"
@@ -64,6 +64,6 @@ def short_paged_topk_on_musa(original, indexer, metadata, device):
             output = workspace[key] = torch.empty(
                 (count, width), dtype=torch.int32, device=table.device,
             )
-        return resolve_op("dsa_short_paged_indices")(
+        return write_short_paged_indices(
             table, rows, lengths, topk, output, physical=physical,
         )

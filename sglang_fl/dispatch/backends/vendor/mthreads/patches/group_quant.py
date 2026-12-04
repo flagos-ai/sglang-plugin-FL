@@ -81,7 +81,11 @@ def _try_group_quant(
     capturing = torch.musa.is_current_stream_capturing()
     if capturing and key not in warmed:
         return None
-    result = resolve_op("per_token_group_quant_fp8_row_major")(
+    try:
+        quantize = resolve_op("per_token_group_quant_fp8_row_major")
+    except RuntimeError:
+        return None
+    result = quantize(
         value, output_q=output_q, output_s=output_s, block_groups=block_groups
     )
     if not capturing:

@@ -30,6 +30,11 @@ def _try_prefill_moe(
         or output.untyped_storage().data_ptr() == activation.untyped_storage().data_ptr()
     ):
         return False
+    try:
+        prepare = resolve_op("fp8_prefill_moe_plan")
+        run = resolve_op("run_fp8_prefill_moe_plan")
+    except RuntimeError:
+        return False
     plans = getattr(runner, "_fl_fp8_moe_plans", None)
     if plans is None:
         plans = runner._fl_fp8_moe_plans = {}
@@ -44,7 +49,7 @@ def _try_prefill_moe(
     if plan is None:
         if torch.musa.is_current_stream_capturing():
             return False
-        prepared = resolve_op("fp8_prefill_moe_plan")(
+        prepared = prepare(
             activation, weight, scale, weight_scale, expert_ids, routing_weights,
             top_k=top_k, mul_routed_weight=mul_routed_weight,
             workspace=runner._fl_fp8_moe_workspaces.get(workspace_key),
@@ -54,7 +59,7 @@ def _try_prefill_moe(
         plan, workspace = prepared
         plans[key] = plan
         runner._fl_fp8_moe_workspaces[workspace_key] = workspace
-    resolve_op("run_fp8_prefill_moe_plan")(
+    run(
         plan, activation, scale, expert_ids, routing_weights, output
     )
     return True

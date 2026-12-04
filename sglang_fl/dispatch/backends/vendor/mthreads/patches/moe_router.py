@@ -31,13 +31,19 @@ def _try_musa_router(
         or gating_output.dtype not in (torch.bfloat16, torch.float32)
         or correction_bias.dtype != torch.float32
         or gating_output.device != correction_bias.device
-        or not gating_output.is_contiguous()
-        or not correction_bias.is_contiguous()
     ):
         return None
-    return resolve_op("moe_topk_from_sigmoid_scores")(
-        gating_output.float().sigmoid(), correction_bias
-    )
+    try:
+        route = resolve_op("moe_topk_from_router_logits")
+    except RuntimeError:
+        if not (gating_output.is_contiguous() and correction_bias.is_contiguous()):
+            return None
+        try:
+            select = resolve_op("moe_topk_from_sigmoid_scores")
+        except RuntimeError:
+            return None
+        return select(gating_output.float().sigmoid(), correction_bias)
+    return route(gating_output, correction_bias)
 
 
 def _route_musa_router(body, callback):
