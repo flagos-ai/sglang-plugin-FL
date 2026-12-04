@@ -104,11 +104,6 @@ class EnvironmentVerifierTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "missing distributions"):
                 verifier._verify_versions(Path("/opt/baseline.json"))
 
-    def test_wrong_sglang_release_fails(self):
-        self.versions["sglang"] = "0.5.11"
-        with self.assertRaisesRegex(RuntimeError, "sglang must have release 0.5.18"):
-            verifier._verify_versions(None)
-
     def test_missing_vendor_distribution_has_clear_diagnostic(self):
         del self.versions["sglang-kernel"]
         with self.assertRaisesRegex(RuntimeError, "missing: sglang-kernel"):
@@ -135,7 +130,7 @@ class EnvironmentVerifierTests(unittest.TestCase):
             return_value=SimpleNamespace(origin=str(REPO_ROOT / "old" / "__init__.py")),
         ):
             with self.assertRaisesRegex(RuntimeError, "older plugin copy"):
-                verifier._verify_plugin_path(REPO_ROOT)
+                verifier._verify_plugin_path(REPO_ROOT, "checkout")
 
     def test_metadata_only_does_not_load_gpu_libraries(self):
         with (

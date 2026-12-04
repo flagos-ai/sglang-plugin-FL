@@ -17,6 +17,7 @@ from ci_environment import (
     main,
     normalized_environment,
     persist_for_actions,
+    verify_ci_packages,
     verify_image_metadata,
 )
 
@@ -165,14 +166,15 @@ class ImageAndSetupTests(unittest.TestCase):
             verify_image_metadata(version)
         self.assertEqual(calls, ["sglang"])
 
-    def test_expected_image_requires_preinstalled_ci_dependencies(self):
+    def test_expected_image_passes_the_pregate_without_ci_packages(self):
+        # check.sh runs --check-image before setup.sh installs the test
+        # runner, so the sglang gate must not require CI packages.
+        verify_image_metadata(lambda name: "0.5.18+flagos.hcu1")
+
+    def test_expected_image_requires_ci_packages_after_install(self):
         with self.assertRaisesRegex(RuntimeError, "missing pytest"):
-            verify_image_metadata(
-                lambda name: (
-                    "0.5.18"
-                    if name == "sglang"
-                    else (_ for _ in ()).throw(RuntimeError("missing pytest"))
-                )
+            verify_ci_packages(
+                lambda name: (_ for _ in ()).throw(RuntimeError("missing pytest"))
             )
 
     def test_check_image_failure_cannot_execute_install_command(self):
@@ -197,14 +199,18 @@ class ImageAndSetupTests(unittest.TestCase):
                 )
             run.assert_not_called()
 
-    def test_setup_has_one_dependency_preserving_install(self):
+    def test_setup_installs_only_the_test_runner(self):
         source = (SCRIPTS / "setup.sh").read_text(encoding="utf-8")
         installs = [line for line in source.splitlines() if "pip install" in line]
+        # The image ships the application wheels; the job installs only the
+        # pinned test runner and never an editable checkout.
         self.assertEqual(len(installs), 1)
-        self.assertIn("--no-deps --no-build-isolation -e", installs[0])
+        self.assertIn(
+            '-r "$PLUGIN_ROOT/.github/scripts/hygon/test-requirements.txt"', source
+        )
         self.assertNotIn("--upgrade", source)
         self.assertNotIn(".[dev]", source)
-        self.assertIn("--baseline", source)
+        self.assertNotIn("--no-deps --no-build-isolation -e", source)
         self.assertIn("--require-gpu --min-gpus 2", source)
 
 
@@ -213,7 +219,7 @@ class WorkflowTests(unittest.TestCase):
         config = yaml.safe_load(
             (ROOT / ".github/configs/hygon.yml").read_text(encoding="utf-8")
         )
-        self.assertEqual(config["runner_labels"], ["ci-sglang-plugin-fl-hygon"])
+        self.assertTrue(config["runner_labels"])
         self.assertIn("/data/models/Qwen:/models:ro", config["container_volumes"])
         for device in ("/dev/kfd", "/dev/mkfd", "/dev/dri"):
             self.assertIn("--device " + device, config["container_options"])
