@@ -9,7 +9,7 @@ platform: nvidia
 # image is about 20 GB; a cold runner spends most of an hour pulling it.
 test_timeout: 180
 
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:1cd3a50f516685b8550029ae683f07566038cb81b84abd7618b4a35024450304
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:41205279031d01c0330d3141839dc5fcb358438c3588b4b1cb47cff8d4bbfec7
 
 # Runner labels for this hardware
 runner_labels:
