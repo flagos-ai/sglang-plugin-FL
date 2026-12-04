@@ -666,6 +666,41 @@ def _setup_communicator_hooks():
         after the ShutdownReq has been forwarded to the next stage
     """
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+    from sglang.srt.utils import is_musa
+
+    from sglang_fl.distributed.device_communicators.musa_peer_topology import (
+        has_full_mtlink,
+    )
+    from sglang_fl.utils import has_stock_glm53_runtime
+
+    glm53_musa = is_musa() and has_stock_glm53_runtime()
+
+    def _ar_topology_hook(original_fn, physical_device_ids, world_size):
+        try:
+            return has_full_mtlink(physical_device_ids, world_size)
+        except (AttributeError, OSError, RuntimeError, ValueError) as error:
+            logger.warning(
+                "Unable to confirm MTLink topology for custom AllReduce (%s)", error
+            )
+            return False
+
+    def _ar_capacity_hook(original_fn, self, group, device, max_size=None):
+        if max_size is None:
+            max_size = 128 * 1024 * 1024
+        return original_fn(self, group, device, max_size=max_size)
+
+    if glm53_musa:
+        ar_package = "sglang.srt.distributed.device_communicators"
+        HookRegistry.register(
+            f"{ar_package}.custom_all_reduce_utils.is_full_nvlink",
+            _ar_topology_hook,
+            HookType.AROUND,
+        )
+        HookRegistry.register(
+            f"{ar_package}.custom_all_reduce.CustomAllreduce.__init__",
+            _ar_capacity_hook,
+            HookType.AROUND,
+        )
 
     _GC_TARGET = "sglang.srt.distributed.parallel_state.GroupCoordinator"
 
@@ -706,12 +741,33 @@ def _setup_communicator_hooks():
     def _all_reduce_hook(original_fn, self, input_):
         comm = getattr(self, "fl_communicator", None)
         if _fl_communicator_is_active(comm, input_):
+            ca_comm = getattr(self, "ca_comm", None)
+            # Let SGLang own MUSA IPC Graph registration and dispatch.
+            if (
+                glm53_musa
+                and input_.device.type == "musa"
+                and input_.dtype == torch.bfloat16
+                and not torch.compiler.is_compiling()
+                and ca_comm is not None
+                and ca_comm.should_custom_ar(input_)
+            ):
+                out = original_fn(self, input_)
+                if out is not input_:
+                    input_.copy_(out)
+                return input_
             return comm.all_reduce(input_)
         return original_fn(self, input_)
 
     # ── reduce_scatter_tensor hook ──
 
     def _reduce_scatter_tensor_hook(original_fn, self, output, input_):
+        if glm53_musa and input_.device.type == "musa":
+            from .dispatch.backends.vendor.mthreads.patches.mhc_input_scatter import (
+                try_mhc_scattered_tp_sum,
+            )
+
+            if try_mhc_scattered_tp_sum(self, output, input_):
+                return
         comm = getattr(self, "fl_communicator", None)
         if _fl_communicator_is_active(comm, input_):
             comm.reduce_scatter(output, input_)
