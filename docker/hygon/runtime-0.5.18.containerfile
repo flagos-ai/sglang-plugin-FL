@@ -43,4 +43,10 @@ RUN --mount=type=bind,source=artifacts,target=/tmp/artifacts,readonly \
       --excludes /tmp/artifacts/runtime-0.5.18.excludes.txt \
       '/tmp/artifacts/xgrammar-0.2.1+flagos.hcu1-cp310-cp310-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl' \
       '/tmp/artifacts/sglang-0.5.18+flagos.hcu1-cp310-cp310-linux_x86_64.whl[srt_empty,runtime_common]' \
-      '/tmp/artifacts/sglang_fl-0.1.0-py3-none-any.whl[hygon]'
+      '/tmp/artifacts/sglang_fl-0.1.0-py3-none-any.whl[hygon]' \
+      # pytest is not a plugin dependency. Added 2026-12-03 by owner decision:
+      # bare containers need it because the Runtime's flash_attn wheel imports
+      # pytest at module level without declaring it (build-infra#1708), and
+      # downstream runs pytest suites of its own. Remove once the runtime
+      # wheel drops the undeclared import and the owner signs off.
+      pytest==9.1.1
