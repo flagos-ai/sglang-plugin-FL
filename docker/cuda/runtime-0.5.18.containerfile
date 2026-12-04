@@ -22,7 +22,14 @@ RUN --mount=type=bind,source=artifacts,target=/tmp/artifacts,readonly \
       --constraints /tmp/artifacts/runtime-constraints.txt \
       --excludes /tmp/artifacts/runtime-0.5.18.excludes.txt \
       '/tmp/artifacts/sglang-0.5.18-cp312-cp312-manylinux_2_34_x86_64.whl' \
-      '/tmp/artifacts/sglang_fl-0.1.0-py3-none-any.whl[nvidia]'
+      '/tmp/artifacts/sglang_fl-0.1.0-py3-none-any.whl[nvidia]' \
+      # pytest is not a plugin dependency. Added 2026-12-03 by owner decision,
+      # in lockstep with the other two-wheel images: bare containers need it
+      # because the Hygon Runtime's flash_attn wheel imports pytest at module
+      # level without declaring it (build-infra#1708), and downstream runs
+      # pytest suites of its own. Remove once the runtime wheel drops the
+      # undeclared import and the owner signs off.
+      pytest==9.1.1
 
 # The [nvidia] extra installs cuda-toolkit[nvcc] under site-packages/nvidia/cu13,
 # a layout no JIT consumer treats as a Toolkit root (they read CUDA_HOME, then
