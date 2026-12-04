@@ -1,5 +1,9 @@
 platform: enflame
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:b6cc02d01b6d8dce1325f39c008ffbf5b377243a5c11fc179dd8f7dcfa708614
+# SGLang 0.5.18 two-wheel CI image for this hardware: the Enflame operations
+# Runtime plus the sglang[srt_empty,runtime_common] and sglang_fl[enflame]
+# wheels, assembled by docker/enflame/runtime-0.5.18.containerfile (build
+# procedure: docker/enflame/README.md). The image sets no environment of its own.
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:990c4849e02b766dd168bfe768a4c1cf64f71999a19dda1905123e83aba49593
 runner_labels:
   - ci-sglang-plugin-fl-enflame
 container_volumes:
