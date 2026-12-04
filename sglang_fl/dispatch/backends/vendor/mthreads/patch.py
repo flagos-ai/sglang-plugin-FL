@@ -356,6 +356,7 @@ def _apply_glm53_patches() -> None:
     from .patches.fp8_prefill_moe import setup_fp8_prefill_moe
     from .patches.graph_allocator import apply_graph_allocator_patch
     from .patches.group_quant import setup_group_quant
+    from .patches.glm53_flagcx_pcp import install_glm53_flagcx_pcp
     from .patches.hc_prenorm import apply_hc_prenorm_patch
     from .patches.hicache_direct_io import apply_hicache_direct_io_patch
     from .patches.hicache_host_alloc import setup_hicache_host_alloc
@@ -381,6 +382,7 @@ def _apply_glm53_patches() -> None:
     setup_decode_hicache()
     setup_decode_storage_admission()
     apply_dsa_fa3_patches()
+    install_glm53_flagcx_pcp()
     apply_musa_dsa_multistep_metadata_patch()
     setup_deepep_init()
     apply_eagle_greedy_patch()

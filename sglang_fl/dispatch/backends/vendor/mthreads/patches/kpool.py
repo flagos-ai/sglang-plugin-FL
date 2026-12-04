@@ -30,6 +30,55 @@ def _musa_kpool_forward(body, callback):
     )
 
 
+def _write_logical_draft_rows(write, batch, plan, **kwargs):
+    key = kwargs["key"]
+    if batch.forward_mode.is_draft_extend_v2():
+        real = plan.req.numel() * plan.num_draft_tokens
+        if key.shape[0] > real:
+            score = kwargs["score"]
+            cache_loc = kwargs["out_cache_loc"]
+            if not (
+                score.shape[0] == key.shape[0] == cache_loc.shape[0]
+                and plan.write_loc.shape[0] == plan.req.numel()
+            ):
+                raise ValueError("Incompatible DSA draft-extend write rows")
+            kwargs.update(
+                key=key[:real],
+                score=score[:real],
+                out_cache_loc=cache_loc[:real],
+            )
+    return write(**kwargs)
+
+
+def _musa_kpool_target_verify(body, callback):
+    # Compose MUSA eligibility and draft-row routing in the same body install.
+    if not _replace_tests(
+        body,
+        {"is_cuda() or is_hip()": 'is_cuda() or is_hip() or x.device.type == "musa"'},
+    ):
+        return False
+    calls = [
+        node
+        for node in ast.walk(ast.Module(body=body, type_ignores=[]))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "kpool_write_tail_and_maybe_compress"
+        and not node.args
+        and {"key", "score", "out_cache_loc", "num_draft_tokens"}
+        <= {kw.arg for kw in node.keywords}
+    ]
+    if len(calls) != 1:
+        return False
+    call = calls[0]
+    call.args = [
+        call.func,
+        ast.Name(id="forward_batch", ctx=ast.Load()),
+        ast.Name(id="plan", ctx=ast.Load()),
+    ]
+    call.func = ast.Name(id=callback, ctx=ast.Load())
+    return True
+
+
 def _cuda_or_musa_logits(logits):
     return logits.device.type in ("cuda", "musa")
 
@@ -180,7 +229,11 @@ def apply_kpool_patches() -> None:
     indexer = dsa_indexer_kpool.IndexerKPool
     if install_body_patches(
         (
-            (indexer._forward_cuda_target_verify, _musa_kpool_forward, is_musa),
+            (
+                indexer._forward_cuda_target_verify,
+                _musa_kpool_target_verify,
+                _write_logical_draft_rows,
+            ),
             (indexer._forward_cuda_impl, _musa_kpool_forward, is_musa),
             (
                 kpool_fp8_index.topk_from_pooled_history_logits,
