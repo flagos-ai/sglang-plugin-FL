@@ -8,7 +8,7 @@ platform: ascend
 # assembled by docker/ascend/runtime-0.5.18.containerfile
 # (docker/ascend/README.md). The image sets no environment of its own; the HF
 # offline switches are enabled for CI via container_options below.
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:031b363fc7e5035ab401ad403ae9cc9d1118649f0a9ce5719fdc53d5152c0377
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:746cd9406daf4ba69104dcf4eae3622c4a8dbd36853dfe14ee05dc37bcad0427
 
 # Runner labels for this hardware
 runner_labels:
