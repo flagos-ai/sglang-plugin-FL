@@ -30,8 +30,7 @@ def _page_runs(src_pages, dst_pages, width, dst_pitch, max_pitch):
         src_step = src_pages[offset + 1] - src_pages[offset]
         dst_step = dst_pages[offset + 1] - dst_pages[offset]
         if not (
-            0 < src_step * width <= max_pitch
-            and 0 < dst_step * dst_pitch <= max_pitch
+            0 < src_step * width <= max_pitch and 0 < dst_step * dst_pitch <= max_pitch
         ):
             remaining.append(offset)
             offset += 1
@@ -87,6 +86,27 @@ def _whole_pages(indices, pages, run, page_size):
     return True
 
 
+def _split_registered_runs(runs, dst_pages, dst_pitch, geometry):
+    """Keep the entire destination span of each copy inside one registration."""
+    host_offset, chunk_bytes = geometry
+    result = []
+    for run in runs:
+        end = run.offset + run.count
+        offset = run.offset
+        while offset < end:
+            start = host_offset + dst_pages[offset] * dst_pitch
+            available = chunk_bytes - start % chunk_bytes
+            if available < dst_pitch:
+                return None
+            count = min(
+                end - offset,
+                1 + (available - dst_pitch) // (run.dst_step * dst_pitch),
+            )
+            result.append(_PageRun(offset, count, run.src_step, run.dst_step))
+            offset += count
+    return result
+
+
 class _MusaCopyAPI:
     # Values from driver_types.h in the MUSA runtime ABI.
     _DEVICE_TO_HOST = 2
@@ -128,7 +148,14 @@ class _MusaCopyAPI:
     def copy(self, dst, dst_pitch, src, src_pitch, width, height, stream):
         self._check(
             self._copy(
-                dst, dst_pitch, src, src_pitch, width, height, self._DEVICE_TO_HOST, stream
+                dst,
+                dst_pitch,
+                src,
+                src_pitch,
+                width,
+                height,
+                self._DEVICE_TO_HOST,
+                stream,
             ),
             "musaMemcpy2DAsync",
         )
@@ -142,7 +169,15 @@ def _musa_copy_api():
         return None
 
 
-def _try_copy_2d(original, src_ptrs, dst_ptrs, src_indices, dst_indices, page_size):
+def _try_copy_2d(
+    original,
+    src_ptrs,
+    dst_ptrs,
+    src_indices,
+    dst_indices,
+    page_size,
+    registration_geometry=None,
+):
     if not src_ptrs or len(dst_ptrs) != 1 or page_size < 1:
         return False
     host = dst_ptrs[0]
@@ -193,6 +228,12 @@ def _try_copy_2d(original, src_ptrs, dst_ptrs, src_indices, dst_indices, page_si
     )
     if not runs or not host.is_pinned(device="musa"):
         return False
+    if registration_geometry is not None:
+        geometry = registration_geometry(host)
+        if geometry is not None:
+            runs = _split_registered_runs(runs, dst_pages, dst_pitch, geometry)
+            if runs is None:
+                return False
     if any(
         not _whole_pages(src_indices, src_pages, run, page_size)
         or not _whole_pages(dst_indices, dst_pages, run, page_size)
@@ -234,14 +275,20 @@ def _try_copy_2d(original, src_ptrs, dst_ptrs, src_indices, dst_indices, page_si
     return True
 
 
-def wrap_page_first_direct_d2h(original):
+def wrap_page_first_direct_d2h(original, registration_geometry=None):
     if getattr(original, "_sglang_fl_musa_d2h_2d", False):
         return original
 
     @wraps(original)
     def transfer(src_ptrs, dst_ptrs, src_indices, dst_indices, page_size):
         if not _try_copy_2d(
-            original, src_ptrs, dst_ptrs, src_indices, dst_indices, page_size
+            original,
+            src_ptrs,
+            dst_ptrs,
+            src_indices,
+            dst_indices,
+            page_size,
+            registration_geometry,
         ):
             return original(src_ptrs, dst_ptrs, src_indices, dst_indices, page_size)
         return None

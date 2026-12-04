@@ -170,12 +170,19 @@ environment for the GLM operator providers, including KPool, FP8 MoE, and
 the EAGLE verifier:
 
 ```bash
-pip install --no-deps "flaggems-sglang @ git+https://github.com/CherryLemon/FlagGems-sglang.git@79db56428507e9f648498322130484de0978d47c"
+pip install --no-deps "flaggems-sglang @ git+https://github.com/CherryLemon/FlagGems-sglang.git@85842ef1c2a05772419b50ee71d7a86d8953733e"
 ```
 
 The plugin checks the SGLang call sites at startup. EAGLE's width-four,
 top-1 greedy verification can use the new provider. Other layouts and
 simulated acceptance keep SGLang's native verifier.
+
+For disaggregated MUSA Prefill, the plugin uses the SGLang CP/TP resolver when
+it exposes the required hooks. The validated configuration uses GLM-5.3 Flash
+with interleaved PCP8 / TP8 / EP8, FlagCX KV transfer, and a separate TP8 Decode
+worker with FP8 E4M3 KV cache and EAGLE. FlagCX must support MUSA device-pointer
+registration and device-to-device KV transfer. Target verification and draft
+extend were validated with Decode Graph; draft decode used eager in this run.
 
 #### Running with Empty Install
 

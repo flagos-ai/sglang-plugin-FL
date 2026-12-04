@@ -13,6 +13,10 @@ from .dsa_fa3_slot_plan import build_dsa_fa3_slot_plan, remap_dsa_fa3_slots
 from .dsa_query_parallel import forward_query_parallel_dsa
 from .kpool_query_shard import LocalKPoolTopK
 from .nextn_prefill_tail import _plan_for, forward_tail_dsa
+from .target_verify_padding import (
+    mask_target_verify_padding,
+    register_target_verify_row_count,
+)
 
 
 def _uses_packed_nope(backend, cache, q_nope, page_size):
@@ -27,7 +31,9 @@ def _uses_packed_nope(backend, cache, q_nope, page_size):
     )
 
 
-def _gather_for_graph(backend, cache, pages, width, dequantize):
+def _gather_for_graph(
+    backend, cache, pages, width, dequantize, *, zero_invalid_slots=False
+):
     count = pages.numel()
     workspaces = getattr(backend, "_fl_fa3_workspaces", None)
     if workspaces is None:
@@ -53,7 +59,8 @@ def _gather_for_graph(backend, cache, pages, width, dequantize):
     values, dense = buffers
     values = values[:count]
     dense = dense[:count].view_as(pages)
-    dequantize(cache, pages, output=values, dense_page_table=dense)
+    kwargs = {"zero_invalid_slots": True} if zero_invalid_slots else {}
+    dequantize(cache, pages, output=values, dense_page_table=dense, **kwargs)
     dense._fl_fa3_dense_map = True
     return values, dense
 
@@ -86,6 +93,9 @@ def _forward_fa3(
                 page_table.contiguous(),
                 q_nope.shape[-1],
                 dequantize,
+                zero_invalid_slots=getattr(
+                    page_table, "_fl_target_verify_padding", False
+                ),
             )
         else:
             slots = torch.arange(
@@ -109,8 +119,56 @@ def _forward_fa3(
     )
 
 
+def _forward_logical_draft_rows(backend, batch, metadata, args):
+    if not batch.forward_mode.is_draft_extend_v2():
+        return None
+    plan = getattr(metadata, "kpool_write_plan", None)
+    if plan is None:
+        return None
+
+    query = args["q_nope"]
+    real = plan.req.numel() * plan.num_draft_tokens
+    physical = query.shape[0]
+    if not 0 < real < physical:
+        return None
+    pages = args["page_table"]
+    if isinstance(pages, LocalKPoolTopK):
+        pages = pages.materialize()
+    lengths = args["cache_seqlens"]
+    cu_q, cu_k = args["cu_seqlens_q"], args["cu_seqlens_k"]
+    rope = args["q_rope"]
+    if (
+        args["max_seqlen_q"] != 1
+        or pages.shape[0] not in (real, physical)
+        or lengths.shape[0] not in (real, physical)
+        or cu_q.shape[0] not in (real + 1, physical + 1)
+        or cu_k.shape[0] not in (real + 1, physical + 1)
+        or (rope is not None and rope.shape[0] != physical)
+    ):
+        raise ValueError("Incompatible DSA draft-extend row metadata")
+
+    result = backend._forward_fa3(
+        **dict(
+            args,
+            q_nope=query[:real],
+            q_rope=None if rope is None else rope[:real],
+            page_table=pages[:real],
+            cache_seqlens=lengths[:real],
+            cu_seqlens_q=cu_q[: real + 1],
+            cu_seqlens_k=cu_k[: real + 1],
+        )
+    )
+    if result.shape[0] != real:
+        raise RuntimeError("DSA draft-extend returned an unexpected row count")
+    return torch.cat((result, result.new_zeros((physical - real, *result.shape[1:]))))
+
+
 def _forward_fa3_extend(backend, batch, metadata, **args):
     from sglang.srt.model_executor.forward_batch_info import ForwardMode
+
+    logical = _forward_logical_draft_rows(backend, batch, metadata, args)
+    if logical is not None:
+        return logical
 
     cache = args["kv_cache"]
     pages = args["page_table"]
@@ -168,6 +226,8 @@ def _forward_fa3_extend(backend, batch, metadata, **args):
         )
     if isinstance(pages, LocalKPoolTopK):
         args["page_table"] = pages.materialize()
+    if _uses_packed_nope(backend, cache, query, args["page_size"]):
+        mask_target_verify_padding(batch, args)
     tail = forward_tail_dsa(backend, batch, args)
     if tail is not None:
         return tail
@@ -191,6 +251,27 @@ def _route_fa3_extend(body, callback):
         ast.Name(id=arg, ctx=ast.Load())
         for arg in ("self", "forward_batch", "metadata")
     ]
+    return True
+
+
+def _select_pcp_page_table_rows(body, callback):
+    original = ast.parse("page_table[bs_idx, :max_seqlen_k]", mode="eval").body
+    expected = ast.dump(original)
+    matches = [
+        node
+        for node in ast.walk(ast.Module(body=body, type_ignores=[]))
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "page_table"
+        and ast.dump(node.value) == expected
+    ]
+    if len(matches) != 1:
+        return False
+    matches[0].value = ast.parse(
+        f"{callback}(page_table[:, :max_seqlen_k], 0, bs_idx)",
+        mode="eval",
+    ).body
     return True
 
 
@@ -302,12 +383,20 @@ def apply_dsa_fa3_patches() -> None:
             (target._forward_fa3, _route_kpool_page_clamp, _clamp_non_dense_pages),
         )
     ):
+        register_target_verify_row_count(HookRegistry, HookType)
         HookRegistry.register(
             "sglang.srt.layers.attention.dsa_backend."
             "DeepseekSparseAttnBackend._forward_fa3",
             _forward_fa3,
             HookType.AROUND,
         )
+    # PCP owns a local request subset. Slice columns first to avoid routing
+    # the combined advanced index through a non-power-of-two device arange.
+    install_body_patch(
+        target.init_forward_metadata,
+        _select_pcp_page_table_rows,
+        torch.index_select,
+    )
     if {"_trim_trtllm_decode_dp_padding", "_restore_trtllm_decode_dp_padding"} <= set(
         target.forward_decode.__globals__
     ):
