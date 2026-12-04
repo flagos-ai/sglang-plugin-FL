@@ -357,6 +357,7 @@ def _apply_glm53_patches() -> None:
     from .patches.hicache_direct_io import apply_hicache_direct_io_patch
     from .patches.inductor_bench import apply_inductor_bench_patch
     from .patches.kpool import apply_kpool_patches
+    from .patches.kda_verify_launch import setup_kda_verify_launch
     from .patches.lm_head import apply_lm_head_patch
     from .patches.mamba_snapshot import apply_mamba_snapshot_patches
     from .patches.masked_swiglu import setup_masked_swiglu
@@ -385,6 +386,7 @@ def _apply_glm53_patches() -> None:
     apply_hicache_direct_io_patch()
     apply_inductor_bench_patch()
     apply_kpool_patches()
+    setup_kda_verify_launch()
     apply_lm_head_patch()
     apply_mamba_snapshot_patches()
     setup_masked_swiglu()
