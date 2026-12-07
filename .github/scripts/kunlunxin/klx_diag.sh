@@ -103,7 +103,7 @@ for root in (pathlib.Path.home() / ".cache", pathlib.Path("/tmp"), pathlib.Path(
 print("PROBE done", flush=True)
 PY
 
-export PROBE
+export PROBE KLX_OLD_IMAGE
 echo "KLX-DIAG host=$(hostname) date=$(date -u +%FT%TZ)"
 echo "=== KLX-DIAG probe: this image (card 1 only) ==="
 CUDA_VISIBLE_DEVICES=1 timeout -k 10 420 bash -c 'printf %s "$PROBE" > /tmp/klx_probe.py; python /tmp/klx_probe.py' 2>&1 | grep -v -E 'KLRM:|\]= [0-9a-f]+$'
