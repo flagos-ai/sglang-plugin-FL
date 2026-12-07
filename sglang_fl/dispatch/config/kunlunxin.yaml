@@ -60,6 +60,12 @@ flagos_blacklist:
 #                  sgl_kernel.silu_and_mul directly (no c++20 JIT). Falls back
 #                  to flagos if the vendor impl is unavailable.
 op_backends:
+  chunk_gated_delta_rule:
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - vendor
+  fused_moe:
+    - vendor
   silu_and_mul:
     - vendor
     - flagos

@@ -5,6 +5,12 @@ prefer: flagos
 # Tokens: vendor (platform-native), flagos (FlagGems/Triton), reference (pure PyTorch)
 # Each op tries candidates left-to-right; falls to the next on failure.
 op_backends:
+  chunk_gated_delta_rule:
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - vendor
+  fused_moe:
+    - vendor
   silu_and_mul:
     - reference
     - vendor       # vendor.tsingmicro – pure PyTorch, safe on TXDA hardware

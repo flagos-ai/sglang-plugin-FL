@@ -1,2 +1,10 @@
 # SGLang-FL Dispatch Configuration for GCU platform
 prefer: vendor
+
+op_backends:
+  chunk_gated_delta_rule:
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - vendor
+  fused_moe:
+    - vendor
