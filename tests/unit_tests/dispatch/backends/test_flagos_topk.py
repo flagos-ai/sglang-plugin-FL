@@ -150,6 +150,7 @@ def test_flagos_topk_matches_sglang_output_contract(monkeypatch) -> None:
         {"scoring_func": "sigmoid"},
         {"num_fused_shared_experts": 1},
         {"apply_routed_scaling_factor_on_output": True},
+        {"moe_softcapping": 50.0},
     ],
 )
 def test_flagos_topk_rejects_unsupported_routing(monkeypatch, override) -> None:

@@ -63,6 +63,7 @@ def topk_flagos(
         or cfg.scoring_func != "softmax"
         or cfg.num_fused_shared_experts
         or cfg.apply_routed_scaling_factor_on_output
+        or getattr(cfg, "moe_softcapping", None) is not None
     ):
         raise NotImplementedError("flagos topk: only plain softmax top-k supported")
 

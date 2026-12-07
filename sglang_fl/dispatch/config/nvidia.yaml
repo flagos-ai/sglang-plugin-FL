@@ -14,3 +14,9 @@
 
 # SGLang-FL Dispatch Configuration for NVIDIA GPU
 prefer: flagos
+
+# Keep TopK on SGLang's complete forward_cuda path so its output-format,
+# symmetric-memory, and waterfill handling remain intact. Other OOT bridges
+# remain enabled.
+oot_blacklist:
+  - TopK
