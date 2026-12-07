@@ -103,7 +103,7 @@ for root in (pathlib.Path.home() / ".cache", pathlib.Path("/tmp"), pathlib.Path(
 print("PROBE done", flush=True)
 PY
 
-export PROBE KLX_OLD_IMAGE
+export PROBE KLX_OLD_IMAGE="$OLD"
 echo "KLX-DIAG host=$(hostname) date=$(date -u +%FT%TZ)"
 echo "=== KLX-DIAG probe: this image (card 1 only) ==="
 CUDA_VISIBLE_DEVICES=1 timeout -k 10 420 bash -c 'printf %s "$PROBE" > /tmp/klx_probe.py; python /tmp/klx_probe.py' 2>&1 | grep -v -E 'KLRM:|\]= [0-9a-f]+$'
@@ -136,6 +136,11 @@ def call(method, path, body=None):
 
 
 image = os.environ["KLX_OLD_IMAGE"]
+status, raw = call("GET", "/images/" + image + "/json")
+print("KLX-DIAG old image on node:", status)
+if status >= 300:
+    status, raw = call("POST", "/images/create?fromImage=" + image)
+    print("KLX-DIAG old image pull status", status, raw[-300:])
 name = "klx-diag-old-image-" + str(int(time.time()))
 body = {
     "Image": image,
