@@ -34,6 +34,11 @@ container_volumes:
 # dependency order so every process resolves them before importing the
 # kernel; the plugin itself is unmodified (docker/kunlunxin/README.md).
 # --init: tini reaps orphan TP worker zombies on shutdown.
+# TEMP (probe only, drop before the formal PR): card 0 of the runner node
+# (PCI 0000:03:00.0) hangs every kernel with a host Xid
+# KL_XID_KERNEL_EXCEPTION; cards 1-7 run. This line only lets the probe
+# measure the image on the healthy cards; it hides a hardware fault and
+# is not a fix. The formal gate needs the card repaired and this removed.
 container_options: >-
   --hostname sglang-plugin-fl
   --privileged
@@ -49,3 +54,4 @@ container_options: >-
   -e SGLANG_FORCE_COARSE_WAR_BARRIER=1
   -e SGLANG_FL_DIST_BACKEND=flagcx
   -e LD_PRELOAD=/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libunwind.so.8.0.1:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libgflags.so.2.2.2:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libglog.so.0.4.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libnl-3.so.200.26.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libnl-route-3.so.200.26.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libibverbs.so.1.14.39.0
+  -e CUDA_VISIBLE_DEVICES=1,2,3,4,5,6,7
