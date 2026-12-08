@@ -97,6 +97,12 @@ jobs:
         continue-on-error: true
         run: python .github/scripts/kunlunxin/klx_decode_ab.py || echo "KLX_AB_STEP exit=$?"
 
+      - name: Run Kunlunxin isin / mask-zero probe (TEMP probe)
+        if: inputs.platform == 'kunlunxin'
+        shell: bash
+        continue-on-error: true
+        run: python .github/scripts/kunlunxin/klx_isin_probe.py || echo "KLX_ISIN_STEP exit=$?"
+
       - name: Install project
         run: bash .github/scripts/${{ inputs.platform }}/setup.sh
 
