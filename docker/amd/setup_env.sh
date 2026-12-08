@@ -16,7 +16,7 @@ W=$(mkdir -p "$1" && cd "$1" && pwd)
 PLUGIN_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 PY=${PYTHON:-python3}
 SGLANG_VERSION=${SGLANG_VERSION:-0.5.11}
-FLAGGEMS_VERSION=${FLAGGEMS_VERSION:-v5.3.0}
+FLAGGEMS_VERSION=${FLAGGEMS_VERSION:-v5.3.1}
 FLAGTREE_VERSION=${FLAGTREE_VERSION:-0.7.0+amd3.6}
 FLAGTREE_INDEX=${FLAGTREE_INDEX:-https://resource.flagos.net/repository/flagos-pypi-hosted/simple}
 
@@ -85,9 +85,9 @@ echo "$W/stubs" > "$VENV_SITE/fl_stubs.pth"
 # 5. FlagGems. Its AMD backend must use Triton's HIP libdevice; without it,
 #    libdevice math ops emit CUDA __nv_* calls the AMD backend rejects.
 #    TEMPORARY: the fix is merged in FlagGems master (flagos-ai/FlagGems#6530) and
-#    included in v5.5.0rc1 and later, but not in a stable release yet. Once one is
-#    out, bump FLAGGEMS_VERSION and drop the sed patch below (the grep guard
-#    already makes it a no-op on a fixed checkout).
+#    included in v5.5.0rc1 and later, but not in v5.3.1 or v5.4.0. Once a stable
+#    release has it, bump FLAGGEMS_VERSION and drop the sed patch below (the grep
+#    guard already makes it a no-op on a fixed checkout).
 pip install -q "setuptools<77" "setuptools-scm>=8,<10" scikit-build-core pybind11 cmake wheel \
   "sqlalchemy>=2" packaging pyyaml
 [ -d "$W/FlagGems" ] || git clone -q --branch "$FLAGGEMS_VERSION" --depth 1 \
