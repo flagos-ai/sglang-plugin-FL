@@ -8,7 +8,7 @@ platform: kunlunxin
 # docker/kunlunxin/runtime-0.5.18.containerfile (build procedure:
 # docker/kunlunxin/README.md). The image sets no environment of its own;
 # every variable the jobs need is in container_options below.
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:66f8e7b22cd1bf38c0c6d41092fe26496040e7ae2080b8221bf98eedeaae5610
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:13d00171b5a56a6504c56d3dfa8b3b249bd705588e4c26d4fd5b66bc1b7512bd
 
 # Runner labels for this hardware
 runner_labels:
