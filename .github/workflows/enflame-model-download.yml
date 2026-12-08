@@ -31,8 +31,8 @@ jobs:
       # still uses the shared label below and GitHub assigns each slot to an
       # available runner.
       matrix:
-        runner: [1, 2, 3, 4, 5, 6]
-      max-parallel: 6
+        runner: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      max-parallel: 12
     runs-on: ci-sglang-plugin-fl-enflame
     timeout-minutes: 300
     container:
@@ -47,6 +47,7 @@ jobs:
       - name: Store inventory (before)
         run: |
           echo "hostname: $(hostname)"
+          python3 .github/scripts/enflame/host_name.py || echo "note: host name via docker.sock unavailable"
           df -h /data || true
           mount | grep -E " /data(/| )" || echo "note: /data not a distinct mount in this container"
           ls -la /data/ 2>/dev/null || echo "note: /data listing failed"
