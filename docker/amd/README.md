@@ -43,7 +43,7 @@ is reused and pinned rather than replaced. It then installs:
   both at module level on ROCm, but both mainly target AMD Instinct GPUs and neither is installed
   here. Any call into a stub raises. The kernels SGLang would otherwise take from them are served
   by FlagGems, by SGLang's own Triton kernels, or by this plugin's `vendor/amd` backend.
-- **FlagGems v5.3.0** with one fix (flagos-ai/FlagGems#7908, also part of #6530): its `_amd`
+- **FlagGems v5.3.0** with one fix (flagos-ai/FlagGems#6530, in master but not yet in a stable release): its `_amd`
   backend needs `triton_extra_name="hip"`. Without it, libdevice math ops such as `pow`, `tanh`
   and `erf` resolve to CUDA libdevice, and the AMD backend rejects their `__nv_*` calls. SGLang
   hits this at startup through RoPE's `base ** (arange / dim)`.

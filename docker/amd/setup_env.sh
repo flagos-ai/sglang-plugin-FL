@@ -82,8 +82,12 @@ for p in aiter sgl_kernel; do
 done
 echo "$W/stubs" > "$VENV_SITE/fl_stubs.pth"
 
-# 5. FlagGems. Its AMD backend must use Triton's HIP libdevice (flagos-ai/FlagGems#7908);
-#    without it, libdevice math ops emit CUDA __nv_* calls the AMD backend rejects.
+# 5. FlagGems. Its AMD backend must use Triton's HIP libdevice; without it,
+#    libdevice math ops emit CUDA __nv_* calls the AMD backend rejects.
+#    TEMPORARY: the fix is merged in FlagGems master (flagos-ai/FlagGems#6530) and
+#    included in v5.5.0rc1 and later, but not in a stable release yet. Once one is
+#    out, bump FLAGGEMS_VERSION and drop the sed patch below (the grep guard
+#    already makes it a no-op on a fixed checkout).
 pip install -q "setuptools<77" "setuptools-scm>=8,<10" scikit-build-core pybind11 cmake wheel \
   "sqlalchemy>=2" packaging pyyaml
 [ -d "$W/FlagGems" ] || git clone -q --branch "$FLAGGEMS_VERSION" --depth 1 \
