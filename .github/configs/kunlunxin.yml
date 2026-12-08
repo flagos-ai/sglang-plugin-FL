@@ -47,6 +47,19 @@ container_volumes:
 # KL_XID_KERNEL_EXCEPTION; cards 1-7 run. This line only lets the probe
 # measure the image on the healthy cards; it hides a hardware fault and
 # is not a fix. The formal gate needs the card repaired and this removed.
+# TEMP (probe only, drop before the formal PR): SGLANG_FL_FLAGOS_BLACKLIST
+# replaces sglang_fl/dispatch/config/kunlunxin.yaml's flagos_blacklist
+# wholesale, so it repeats all 28 entries of that yaml and adds isin,
+# linear, addmm. Evidence: (a) run2->run3 single-variable control --
+# with FlagGems' mask-zero sort kernels stripped, the isin -714 crash and
+# its 4 XRE warnings vanished and 35b concurrent passed twice, so FlagGems'
+# isin path was the concurrent-leg blocker; (b) both 27b watchdog hangs
+# (2/2, logs job-147286846444 / job-147307119990) sit inside the Triton
+# autotune benchmark (do_bench -> torch.cuda.Event.record) of FlagGems'
+# linear kernel (flag_gems/ops/linear.py:173) on the first VL-extend shape
+# of Qwen3_5GatedDeltaNet's RowParallelLinear. Blacklisting routes isin and
+# linear/addmm to native ATen instead -- this is a workaround, not a fix;
+# the performance cost is unmeasured until the benchmark leg runs.
 container_options: >-
   --hostname sglang-plugin-fl
   --privileged
@@ -61,6 +74,7 @@ container_options: >-
   -e SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1
   -e SGLANG_FORCE_COARSE_WAR_BARRIER=1
   -e SGLANG_FL_DIST_BACKEND=flagcx
+  -e SGLANG_FL_FLAGOS_BLACKLIST=cat,floor_divide,sub,mul,gelu,mm,bmm,index_put,index_put_,_index_put_impl_,stack,round,round_,copy_,nonzero_numpy,index_copy_,to_copy,nonzero,argmax,sum,sum_out,sum_dim,mean_dim,ge,_scaled_dot_product_efficient_attention,max,min,softmax,isin,linear,addmm
   -e LD_PRELOAD=/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libunwind.so.8.0.1:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libgflags.so.2.2.2:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libglog.so.0.4.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libnl-3.so.200.26.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libnl-route-3.so.200.26.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libibverbs.so.1.14.39.0
   -e CUDA_HOME=/usr/local/xpu
   -e CUDA_VISIBLE_DEVICES=1,2,3,4,5,6,7

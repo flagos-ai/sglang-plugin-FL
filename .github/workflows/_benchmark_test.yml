@@ -100,13 +100,6 @@ jobs:
       - name: Install project
         run: bash .github/scripts/${{ inputs.platform }}/setup.sh
 
-      - name: Strip FlagGems mask-zero kernels (TEMP probe)
-        if: inputs.platform == 'kunlunxin'
-        shell: bash
-        continue-on-error: true
-        run: |
-          SP=/flagos/lib/python3.12/site-packages; FILES="$SP/flag_gems/runtime/backend/_kunlunxin/ops"; sed -i 's/is_use_mask_zero=True/is_use_mask_zero=False/g' $FILES/sort.py $FILES/nonzero.py $FILES/cummax.py $FILES/cummin.py $FILES/log_softmax.py $FILES/safe_softmax.py $FILES/softmax.py; echo "KLX_STRIP remaining_true=$(grep -c 'is_use_mask_zero=True' $FILES/*.py | awk -F: '{s+=$2} END {print s}') patched=$(grep -c 'is_use_mask_zero=False' $FILES/*.py | awk -F: '{s+=$2} END {print s}')"
-
       - name: Run benchmark smoke tests
         env:
           TEST_DRIVER: ${{ inputs.test_driver }}
