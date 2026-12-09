@@ -768,6 +768,12 @@ def load_plugin():
     if ascend_flagos:
         config["deny_vendors"] = (config.get("deny_vendors") or set()) | {"ascend"}
 
+        from sglang_fl.dispatch.backends.vendor.ascend.flagos_attention import (
+            register_flagos_cann,
+        )
+
+        register_flagos_cann()
+
     # 1. Torch-FL owns ATen routing for the registered FlagOS backend.
     if not ascend_flagos:
         _setup_flaggems(config)

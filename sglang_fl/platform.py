@@ -252,6 +252,13 @@ class PlatformFL(SRTPlatform):
         return CudaGraphRunner
 
     def get_mha_kv_pool_cls(self) -> type:
+
+        if self.is_ascend_flagos:
+            from sglang_fl.dispatch.backends.vendor.ascend.flagos_kv_pool import (
+                FlagOSMHATokenToKVPool,
+            )
+
+            return FlagOSMHATokenToKVPool
         if self._device_type == "npu":
             from sglang.srt.hardware_backend.npu.memory_pool_npu import (
                 NPUMHATokenToKVPool,

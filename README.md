@@ -143,6 +143,18 @@ SGLang Empty installation with `SGLANG_FL_ASCEND_RUNTIME=flagos`. The plugin
 registers `flagos` as the worker device, selects the Torch-FL process group,
 and uses eager PyTorch attention and sampling by default.
 
+To try the eager BF16 CANN attention route, build the packaged source on the
+Ascend host and select `--attention-backend flagos_cann`.
+
+```sh
+python -m sglang_fl.dispatch.backends.vendor.ascend.build_flagos_fia
+```
+
+The build takes CANN from `ASCEND_HOME_PATH` or `/usr/local/Ascend/cann`.
+A separate output location can be selected with `--output` and used at
+runtime through `SGLANG_FL_ASCEND_FIA_LIBRARY`.
+
+
 
 #### Running with Empty Install
 
