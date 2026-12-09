@@ -29,8 +29,10 @@ ENV PATH=/flagos/bin:${PATH} \
 
 RUN python -m pip install --no-cache-dir \
         "setuptools>=77" "setuptools-scm>=8,<10" wheel build \
-        "apache-tvm-ffi>=0.1.8" ninja "pybind11==3.0.3" packaging \
-        "mthreads-ml-py==2.4.3"
+        ninja "pybind11==3.0.3" packaging "mthreads-ml-py==2.4.3" && \
+    PIP_EXTRA_INDEX_URL= python -m pip install --no-cache-dir --no-deps \
+        --index-url https://dl.mthreads.com/repo/api/pypi/pypi/simple \
+        "apache-tvm-ffi==0.1.11.post1+musa.1"
 
 # MATE provides the MUSA attention/GEMM kernels and the FlashAttention-3 and
 # DeepGEMM compatibility wrappers required by SGLang's srt_musa extra.
@@ -39,7 +41,7 @@ RUN git clone --branch ${MATE_VERSION} --depth 1 \
         https://github.com/MooreThreads/mate /tmp/mate && \
     cd /tmp/mate && \
     git submodule update --init --recursive --depth 1 && \
-    test "$(grep -c 'tvm_ffi_ext\._find_musa_home' mate/jit/cpp_ext.py)" -eq 2 && \
+    test "$(grep -c 'tvm_ffi_ext\._find_musa_home' mate/jit/cpp_ext.py)" -eq 3 && \
     sed -i 's|Path(tvm_ffi_ext\._find_musa_home())|Path(os.environ.get("MUSA_HOME", "/usr/local/musa"))|g' \
         mate/jit/cpp_ext.py && \
     ! grep -q 'tvm_ffi_ext\._find_musa_home' mate/jit/cpp_ext.py && \
