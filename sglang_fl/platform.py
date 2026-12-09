@@ -241,12 +241,6 @@ class PlatformFL(SRTPlatform):
 
     def get_graph_runner_cls(self) -> type:
         """Return graph runner class for this platform."""
-        if self.is_ascend_flagos:
-            from sglang_fl.dispatch.backends.vendor.ascend.flagos_graph_runner import (
-                ACLGraphRunner,
-            )
-
-            return ACLGraphRunner
         if self._device_type == "npu":
             from sglang.srt.hardware_backend.npu.graph_runner.npu_graph_runner import (
                 NPUGraphRunner,
@@ -256,6 +250,15 @@ class PlatformFL(SRTPlatform):
         from sglang.srt.model_executor.cuda_graph_runner import CudaGraphRunner
 
         return CudaGraphRunner
+
+    def get_full_graph_backend_cls(self):
+        if not self.is_ascend_flagos:
+            return None
+        from sglang_fl.dispatch.backends.vendor.ascend.flagos_graph_runner import (
+            FullACLGraphBackend,
+        )
+
+        return FullACLGraphBackend
 
     def get_mha_kv_pool_cls(self) -> type:
 
@@ -325,7 +328,9 @@ class PlatformFL(SRTPlatform):
         if self.is_ascend_flagos:
             import torch_fl
 
-            return hasattr(getattr(torch_fl, "_C", None), "_capture_acl_graph")
+            return hasattr(SRTPlatform, "get_full_graph_backend_cls") and hasattr(
+                getattr(torch_fl, "_C", None), "_capture_acl_graph"
+            )
         return self._device_type in ("cuda", "npu", "musa", "gcu")
 
     def support_piecewise_cuda_graph(self) -> bool:

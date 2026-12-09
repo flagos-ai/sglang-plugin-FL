@@ -90,6 +90,11 @@ def test_aclgraph_requires_a_compatible_attention_factory(flagos_device, monkeyp
         "graph_safe": SimpleNamespace(supports_flagos_aclgraph=True),
     }
     monkeypatch.setitem(sys.modules, registry.__name__, registry)
+    from sglang_fl.platform import SRTPlatform
+
+    monkeypatch.setattr(
+        SRTPlatform, "get_full_graph_backend_cls", lambda self: None, raising=False
+    )
     platform = PlatformFL()
     assert platform.support_cuda_graph()
     args = SimpleNamespace(
