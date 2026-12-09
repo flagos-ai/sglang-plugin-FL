@@ -39,6 +39,10 @@ RUN git clone --branch ${MATE_VERSION} --depth 1 \
         https://github.com/MooreThreads/mate /tmp/mate && \
     cd /tmp/mate && \
     git submodule update --init --recursive --depth 1 && \
+    test "$(grep -c 'tvm_ffi_ext\._find_musa_home' mate/jit/cpp_ext.py)" -eq 2 && \
+    sed -i 's|Path(tvm_ffi_ext\._find_musa_home())|Path(os.environ.get("MUSA_HOME", "/usr/local/musa"))|g' \
+        mate/jit/cpp_ext.py && \
+    ! grep -q 'tvm_ffi_ext\._find_musa_home' mate/jit/cpp_ext.py && \
     python -m build --wheel --no-isolation && \
     python -m pip install --no-cache-dir dist/mate-*.whl && \
     cd wrappers/flash-attention && \
