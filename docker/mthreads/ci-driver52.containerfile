@@ -118,7 +118,8 @@ RUN git clone --branch ${SGLANG_VERSION} --depth 1 --filter=blob:none --sparse \
         python setup_musa.py install && \
     rm -rf /tmp/sglang /tmp/sgl-kernel-musa-deps /tmp/runtime-constraints.txt /tmp/triton.excludes.txt
 
-ENV MTHREADS_VISIBLE_DEVICES=all \
+ENV TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+    MTHREADS_VISIBLE_DEVICES=all \
     SGLANG_USE_MUSA_FUSED_KERNEL=1 \
     TORCH_COMPILE_DISABLE=1 \
     HF_HOME=/opt/hf-cache \

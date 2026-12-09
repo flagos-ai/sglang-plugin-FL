@@ -4,7 +4,7 @@
 platform: musa
 
 # Full MUSA 5.2 stack for the z7hp7 runner pool (host driver 5.2.0).
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl:0.2.0-musa-ci-driver52-full-v1@sha256:bb84cab333b41e70a02dfe7a41104266f89b2d6cca13f0449860b154d8bba683
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl:0.2.0-musa-ci-driver52-full-v2@sha256:dd18849145a51223dbee16bf1ecce2e1a835cfbe37aa367ae1e08dee50a1fee4
 
 # Runner labels for this hardware
 runner_labels:
