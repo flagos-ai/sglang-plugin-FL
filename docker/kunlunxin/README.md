@@ -120,5 +120,5 @@ Kunlunxin shares the unit / functional / benchmark / e2e workflows. See
 from the host `/data/models` to `/data/models`.
 
 Current CI image:
-`harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:66f8e7b22cd1bf38c0c6d41092fe26496040e7ae2080b8221bf98eedeaae5610`
+`harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:aefd2455973b7b8b1a5c662107fc31d5e3b6020229ccc39097ae4cacd4bfaeda`
 on Runtime `sha256:185c1f3d548585f6c643ee125ec2f9e414d070def9e568df829cf52612be884d`.
