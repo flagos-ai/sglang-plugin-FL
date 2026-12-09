@@ -6,8 +6,9 @@ platform: kunlunxin
 # SGLang 0.5.18 two-wheel CI image: the Kunlunxin operations Runtime plus
 # sglang[srt_empty,runtime_common] and sglang_fl[kunlunxin], assembled by
 # docker/kunlunxin/runtime-0.5.18.containerfile (build procedure:
-# docker/kunlunxin/README.md). The image sets no environment of its own;
-# every variable the jobs need is in container_options below.
+# docker/kunlunxin/README.md). The image sets what every
+# process needs (its containerfile); container_options below holds only what
+# belongs to the CI job.
 ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:66f8e7b22cd1bf38c0c6d41092fe26496040e7ae2080b8221bf98eedeaae5610
 
 # Runner labels for this hardware
@@ -26,22 +27,7 @@ container_volumes:
 # SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1: upstream SGLang 0.5.18 asserts
 # sglang-kernel >= 0.4.6.post1 on CUDA-like platforms; the vendor kernel is
 # pinned 0.4.5+31f0f9249 until the vendor publishes a newer build.
-# SGLANG_FL_DIST_BACKEND=flagcx: FlagCX is a Runtime wheel, so the backend is
-# selected by name; no FLAGCX_PATH source tree exists in the image.
-# LD_PRELOAD: the vendor sglang_kernel wheel links against libglog.so.0 and
-# libibverbs.so.1, which the Runtime does not ship; sglang_fl_kunlunxin_libs
-# (installed by the image) carries them and their NEEDED closure. Preloaded in
-# dependency order so every process resolves them before importing the
-# kernel; the plugin itself is unmodified (docker/kunlunxin/README.md).
 # --init: tini reaps orphan TP worker zombies on shutdown.
-# CUDA_HOME=/usr/local/xpu: the Runtime ships NVIDIA's nvcc 12.9 next to
-# the XPU-RT runtime and no Kunlunxin compiler. SGLang compiles its JIT
-# kernels with whatever CUDA_HOME resolves to; with NVIDIA's nvcc the build
-# succeeds and yields a kernel the P800 cannot run ("invalid device
-# function" on the first KV-cache store). Pointing CUDA_HOME at the device
-# toolkit home leaves the JIT without a compiler, so each JIT load fails and
-# SGLang takes its own non-JIT path for that kernel, as it did on the
-# previous CI image (whose nvcc could not build these kernels either).
 # TEMP (probe only, drop before the formal PR): card 0 of the runner node
 # (PCI 0000:03:00.0) hangs every kernel with a host Xid
 # KL_XID_KERNEL_EXCEPTION; cards 1-7 run. This line only lets the probe
@@ -60,7 +46,4 @@ container_options: >-
   -e SGLANG_PLUGINS=sglang_fl
   -e SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1
   -e SGLANG_FORCE_COARSE_WAR_BARRIER=1
-  -e SGLANG_FL_DIST_BACKEND=flagcx
-  -e LD_PRELOAD=/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libunwind.so.8.0.1:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libgflags.so.2.2.2:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libglog.so.0.4.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libnl-3.so.200.26.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libnl-route-3.so.200.26.0:/flagos/lib/python3.12/site-packages/sglang_fl_kunlunxin_libs/lib/libibverbs.so.1.14.39.0
-  -e CUDA_HOME=/usr/local/xpu
   -e CUDA_VISIBLE_DEVICES=1,2,3,4,5,6,7

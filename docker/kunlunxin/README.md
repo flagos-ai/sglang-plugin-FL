@@ -55,24 +55,29 @@ Runtime's distribution); everything else they need is already in the base:
 | `libnl-route-3.so.200` | `libnl-route-3-200` `3.5.0-0.1` |
 
 The dynamic loader searches system directories only. The plugin is not
-modified for this: `.github/configs/kunlunxin.yml` preloads the six
-libraries in dependency order through `LD_PRELOAD` in `container_options`,
-so every process in the CI container has them before `import sgl_kernel`.
-`LD_PRELOAD` rather than `LD_LIBRARY_PATH` because the Runtime already sets
-`LD_LIBRARY_PATH` for its own XPU stack and a container variable replaces it
-rather than extending it (an `LD_LIBRARY_PATH` holding only the wheel breaks
-`torch_xmlir`). A container started without the variable cannot import the
-kernel.
+modified for this: the containerfile sets `LD_PRELOAD` to the six libraries
+in dependency order, so every process in the image has them before
+`import sgl_kernel`. `LD_PRELOAD` rather than `LD_LIBRARY_PATH` because the
+Runtime already sets `LD_LIBRARY_PATH` for its own XPU stack and a container
+variable replaces it rather than extending it (an `LD_LIBRARY_PATH` holding
+only the wheel breaks `torch_xmlir`).
+
+The containerfile `ENV` carries everything the image needs to run outside
+CI: `LD_PRELOAD`, `CUDA_HOME`, `SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK`,
+`SGLANG_FL_DIST_BACKEND` and `SGLANG_FORCE_COARSE_WAR_BARRIER`. The operator
+list for FlagGems lives in the plugin itself
+(`sglang_fl/dispatch/config/kunlunxin.yaml`). `.github/configs/kunlunxin.yml`
+adds only what belongs to a CI job.
 
 ## What the image relies on
 
 | Need | Owner | Where |
 |---|---|---|
 | `PYTHONPATH=/opt/flagtree` | Runtime | `BASH_ENV=/etc/bash_env.sh`, exported by every non-interactive bash; the test steps declare `shell: bash` because container steps default to `sh` |
-| FlagCX | Runtime | pip wheel; `.github/configs/kunlunxin.yml` selects it with `SGLANG_FL_DIST_BACKEND=flagcx` |
-| the kernel's shared libraries | this repository | `sglang_fl_kunlunxin_libs` wheel; `.github/configs/kunlunxin.yml` preloads them with `LD_PRELOAD` |
+| FlagCX | Runtime | pip wheel; the image selects it with `ENV SGLANG_FL_DIST_BACKEND=flagcx` |
+| the kernel's shared libraries | this repository | `sglang_fl_kunlunxin_libs` wheel; the image preloads them with `ENV LD_PRELOAD` |
 | plugin activation (`SGLANG_PLUGINS`, `USE_FLAGGEMS`) | CI | `.github/configs/kunlunxin.yml`, `container_options` |
-| `SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1` | CI | `.github/configs/kunlunxin.yml`, `container_options`: upstream SGLang 0.5.18 asserts sglang-kernel >= 0.4.6.post1 on CUDA-like platforms (`srt/entrypoints/engine.py`), the vendor kernel is 0.4.5; dropped when the vendor publishes a newer build |
+| `SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1` | image | `ENV` in the containerfile: upstream SGLang 0.5.18 asserts sglang-kernel >= 0.4.6.post1 on CUDA-like platforms (`srt/entrypoints/engine.py`), the vendor kernel is 0.4.5; dropped when the vendor publishes a newer build |
 | `flashinfer`, `deep_gemm` | plugin | import placeholders (`vendor/kunlunxin/import_guard.py`); SGLang imports both eagerly and the Runtime ships neither |
 
 At job time `.github/scripts/kunlunxin/setup.sh` installs the pinned test
@@ -105,9 +110,6 @@ docker run -itd --name kunlunxin-sglang-ci-verify \
   --network=host --ipc=host --privileged --shm-size=512g \
   -v /data/models:/data/models \
   -v /data/models/Qwen:/models \
-  -e USE_FLAGGEMS=1 -e SGLANG_PLUGINS=sglang_fl \
-  -e SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1 \
-  -e SGLANG_FL_DIST_BACKEND=flagcx \
   <image-tag> bash
 ```
 
