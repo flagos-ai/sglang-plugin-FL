@@ -136,9 +136,24 @@ def draft_extend_metadata_gcu(original, cache_seqlens_int32, *args, **kwargs):
     return _draft_extend_metadata(cache_seqlens_int32, *args, **kwargs)
 
 
+def replay_gcu(original, self, *args, **kwargs):
+    result = original(self, *args, **kwargs)
+    # Order host-side transfers after the efrt graph-internal replay stream.
+    from . import logprob as _logprob_patch
+
+    if _logprob_patch.SPEC_GRAPH_MODE:
+        torch.gcu.synchronize()
+    return result
+
+
 def patch_mtp_graph():
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
+    HookRegistry.register(
+        "sglang.srt.model_executor.runner_backend.full_cuda_graph_backend.FullCudaGraphBackend.replay",
+        replay_gcu,
+        HookType.AROUND,
+    )
     HookRegistry.register(
         "sglang.srt.model_executor.runner_backend.full_cuda_graph_backend.FullCudaGraphBackend.capture_one",
         capture_one_gcu,

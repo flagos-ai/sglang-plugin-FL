@@ -8,6 +8,7 @@ flagos_blacklist:
   - masked_scatter_
   - index_put_
   - _index_put_impl_
+  - reciprocal
 
 op_backends:
   mrotary_embedding: [reference]
