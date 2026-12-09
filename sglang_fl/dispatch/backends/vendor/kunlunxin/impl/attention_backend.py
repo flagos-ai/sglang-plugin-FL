@@ -282,6 +282,13 @@ class KunlunxinBackend(AttentionBackend):
         )
         block_table = self.forward_metadata.block_kv_indices[:bs]
         max_num_blocks_per_seq = self.forward_metadata.block_kv_indices.stride(0)
+        # sglang-kernel >= 0.4.5 rejects a KV length bound that needs more
+        # block table columns than the table carries. Eager decode builds the
+        # table only as wide as the longest sequence, so pass the length this
+        # table can address instead of the model context length.
+        kv_len_bound = min(
+            self.max_context_len, block_table.shape[1] * self.page_size
+        )
 
         torch.ops.sgl_kernel.klx_attention_decode.default(
             out_tensor=o_4d,
@@ -293,7 +300,7 @@ class KunlunxinBackend(AttentionBackend):
             block_table_tensor=block_table,
             context_len_tensor=self.forward_metadata.context_len_tensor[:bs],
             block_size=self.page_size,
-            max_context_len=self.max_context_len,
+            max_context_len=kv_len_bound,
             batch_num=bs,
             head_num=layer.tp_q_head_num,
             head_dim=layer.head_dim,

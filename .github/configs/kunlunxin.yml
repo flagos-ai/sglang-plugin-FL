@@ -1,15 +1,17 @@
 # Kunlunxin P800 Hardware Configuration
 # CI/CD settings for Kunlunxin XPU (P800) testing on the SGLang 0.5.18 line.
-#
-# empty/ci containerfiles under docker/kunlunxin/.
 
 platform: kunlunxin
 
-# Placeholder tag — replace with the harbor image published from
-# docker/kunlunxin/ci-0.5.18.containerfile once the build is pushed.
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:f3764ee03d4d6ce3883b952a6ea030792629de74fe785e2775fa9d5f7ca3a7c7
+# SGLang 0.5.18 two-wheel CI image: the Kunlunxin operations Runtime plus
+# sglang[srt_empty,runtime_common] and sglang_fl[kunlunxin], assembled by
+# docker/kunlunxin/runtime-0.5.18.containerfile (build procedure:
+# docker/kunlunxin/README.md). The image sets what every
+# process needs (its containerfile); container_options below holds only what
+# belongs to the CI job.
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:aefd2455973b7b8b1a5c662107fc31d5e3b6020229ccc39097ae4cacd4bfaeda
 
-# Placeholder runner label — replace with the real self-hosted pool label.
+# Runner labels for this hardware
 runner_labels:
   - ci-sglang-plugin-fl-kunlunxin
 
@@ -21,8 +23,16 @@ container_volumes:
 
 # Kunlunxin FlagOS images typically need privileged + host IPC for XPU device
 # access (same pattern as local docker run in docker/kunlunxin/README.md).
-# --user root: setup.sh must write into the image Python environment.
+# --user root: the job writes into the image Python environment.
+# SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1: upstream SGLang 0.5.18 asserts
+# sglang-kernel >= 0.4.6.post1 on CUDA-like platforms; the vendor kernel is
+# pinned 0.4.5+31f0f9249 until the vendor publishes a newer build.
 # --init: tini reaps orphan TP worker zombies on shutdown.
+# TEMP (probe only, drop before the formal PR): card 0 of the runner node
+# (PCI 0000:03:00.0) hangs every kernel with a host Xid
+# KL_XID_KERNEL_EXCEPTION; cards 1-7 run. This line only lets the probe
+# measure the image on the healthy cards; it hides a hardware fault and
+# is not a fix. The formal gate needs the card repaired and this removed.
 container_options: >-
   --hostname sglang-plugin-fl
   --privileged
@@ -36,3 +46,4 @@ container_options: >-
   -e SGLANG_PLUGINS=sglang_fl
   -e SGLANG_SKIP_SGL_KERNEL_VERSION_CHECK=1
   -e SGLANG_FORCE_COARSE_WAR_BARRIER=1
+  -e CUDA_VISIBLE_DEVICES=1,2,3,4,5,6,7

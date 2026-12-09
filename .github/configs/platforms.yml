@@ -133,7 +133,8 @@ platforms:
       - tests/platforms/hygon.yaml
 
   kunlunxin:
-    # harbor CI image from docker/kunlunxin/ci-0.5.18.containerfile are ready.
+    # Two-wheel CI image: docker/kunlunxin/runtime-0.5.18.containerfile
+    # (docker/kunlunxin/README.md).
     # Local matrix: tests/platforms/kunlunxin.yaml.
     enabled: true
 

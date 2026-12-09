@@ -66,6 +66,16 @@ flagos_blacklist:
   - max
   - min
   - softmax
+  # isin, linear, addmm: FlagGems 5.4.0 kunlunxin builds
+  #   isin -> sort radix kernels compiled with is_use_mask_zero=True, which
+  #   the node does not support (dma_excp_mask=0): kernel exception -714 on
+  #   every VL request; linear -> the Triton autotune benchmark hangs on the
+  #   first VL-extend shape of 27B (scheduler watchdog, 2/2). ATen covers
+  #   both; addmm goes with linear because aten::linear dispatches to it.
+  # Workaround, not a fix.
+  - isin
+  - linear
+  - addmm
 
 # Per-op backend order (overrides `prefer` for the listed op only).
 # Tokens: vendor (platform-native), flagos (FlagGems/Triton), reference (pure PyTorch)

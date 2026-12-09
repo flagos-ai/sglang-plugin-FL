@@ -312,7 +312,12 @@ def test_forward_decode_launches_klx_with_metadata_slices(monkeypatch):
     assert call["batch_num"] == 2
     assert call["scale"] == layer.scaling
     assert call["block_size"] == PAGE_SIZE
-    assert call["max_context_len"] == 512
+    # sglang-kernel >= 0.4.5 refuses a KV length bound that needs more block
+    # table columns than the table carries. Eager decode sizes the table to the
+    # longest sequence (9 tokens -> 5 pages of 2), so the bound is the length
+    # that table can address, not the model context length.
+    assert call["max_context_len"] == 5 * PAGE_SIZE
+    assert call["max_context_len"] >= batch.seq_lens.max().item()
     assert call["max_num_blocks_per_seq"] == metadata.block_kv_indices.stride(0)
     assert torch.equal(call["context_len_tensor"], metadata.context_len_tensor[:2])
     assert call["head_num"] == 2
@@ -358,6 +363,39 @@ def test_forward_decode_clamps_the_batch_to_the_metadata_buffer(monkeypatch):
 
     assert decode.calls[-1]["batch_num"] == 1
     assert decode.calls[-1]["block_table_tensor"].shape[0] == 1
+
+
+def test_forward_decode_bound_stays_within_the_block_table(monkeypatch):
+    """sglang-kernel >= 0.4.5 checks ceil(max_context_len / block_size) <=
+    block_table.size(1) on every decode launch; both the eager table (sized to
+    the longest sequence) and the full-width capture buffer must satisfy it."""
+    _, decode = _install_kernels(monkeypatch)
+    backend = attn.KunlunxinBackend(_make_runner())
+    layer = _layer()
+
+    def launch(batch):
+        n = batch.batch_size
+        backend.forward_decode(
+            torch.randn(n, 8), torch.randn(n, 4), torch.randn(n, 4), layer, batch
+        )
+        call = decode.calls[-1]
+        bound = call["max_context_len"]
+        columns = call["block_table_tensor"].shape[1]
+        assert batch.seq_lens.max().item() <= bound <= backend.max_context_len
+        assert -(-bound // PAGE_SIZE) <= columns
+
+    for seq_lens, reqs in (((1,), (0,)), ((5, 9), (0, 1)), ((16, 16, 3), (0, 1, 2))):
+        batch = _decode_batch(seq_lens, reqs=reqs)
+        batch.out_cache_loc = torch.arange(8)
+        backend.init_forward_metadata(batch)
+        launch(batch)
+
+    # the capture path launches from the full-width static buffer instead
+    backend.init_cuda_graph_state(max_bs=2, max_num_tokens=8)
+    batch = _decode_batch((1, 1))
+    batch.out_cache_loc = torch.arange(8)
+    backend.init_forward_metadata_out_graph(batch, in_capture=True)
+    launch(batch)
 
 
 # ─── cuda graph (out_graph API) ──────────────────────────────────────────────
