@@ -137,8 +137,9 @@ cd FlagCX && make USE_NVIDIA=1  # or USE_ASCEND=1, USE_MUSA=1
 export FLAGCX_PATH="$PWD"
 ```
 
-For the Ascend Torch-FL path, install a matching CANN build of Torch-FL with
-official CPU PyTorch and compatible FlagGems and FlagTree wheels. Launch the
+For the Ascend Torch-FL path, use SGLang 0.5.18 with the Empty install extra.
+Install a matching CANN build of Torch-FL with official CPU PyTorch and
+compatible FlagGems and FlagTree wheels. Launch the
 SGLang Empty installation with `SGLANG_FL_ASCEND_RUNTIME=flagos`. The plugin
 registers `flagos` as the worker device, selects the Torch-FL process group,
 and uses eager PyTorch attention and sampling by default.
