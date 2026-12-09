@@ -241,6 +241,12 @@ class PlatformFL(SRTPlatform):
 
     def get_graph_runner_cls(self) -> type:
         """Return graph runner class for this platform."""
+        if self.is_ascend_flagos:
+            from sglang_fl.dispatch.backends.vendor.ascend.flagos_graph_runner import (
+                ACLGraphRunner,
+            )
+
+            return ACLGraphRunner
         if self._device_type == "npu":
             from sglang.srt.hardware_backend.npu.graph_runner.npu_graph_runner import (
                 NPUGraphRunner,
@@ -316,6 +322,10 @@ class PlatformFL(SRTPlatform):
                 CudaGraphRunner works unchanged
         - gcu:  CudaGraphRunner overrides _capture_graph
         """
+        if self.is_ascend_flagos:
+            import torch_fl
+
+            return hasattr(getattr(torch_fl, "_C", None), "_capture_acl_graph")
         return self._device_type in ("cuda", "npu", "musa", "gcu")
 
     def support_piecewise_cuda_graph(self) -> bool:
@@ -382,13 +392,19 @@ class PlatformFL(SRTPlatform):
         if self.is_ascend_flagos:
             server_args.device = "flagos"
             server_args.disable_custom_all_reduce = True
-            server_args.disable_cuda_graph = (
-                server_args.disable_cuda_graph or not self.support_cuda_graph()
-            )
             if server_args.attention_backend == "ascend":
                 raise ValueError("Use a FlagOS-compatible attention backend with Ascend Torch-FL")
             if not server_args.attention_backend:
                 server_args.attention_backend = self.get_default_attention_backend()
+            if not server_args.disable_cuda_graph and self.support_cuda_graph():
+                from sglang.srt.layers.attention.attention_registry import ATTENTION_BACKENDS
+
+                factory = ATTENTION_BACKENDS.get(server_args.attention_backend)
+                server_args.disable_cuda_graph = not getattr(
+                    factory, "supports_flagos_aclgraph", False
+                )
+            else:
+                server_args.disable_cuda_graph = True
             if not server_args.sampling_backend:
                 server_args.sampling_backend = "pytorch"
             return

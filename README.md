@@ -154,6 +154,13 @@ The build takes CANN from `ASCEND_HOME_PATH` or `/usr/local/Ascend/cann`.
 A separate output location can be selected with `--output` and used at
 runtime through `SGLANG_FL_ASCEND_FIA_LIBRARY`.
 
+The ACLGraph runner uses `torch.flagos.ACLGraph` when the Torch-FL wheel
+exports it and the selected attention backend factory declares
+`supports_flagos_aclgraph = True`. A compatible factory must provide
+capture-safe metadata handling and update replay-time inputs in the same
+buffers. The eager `flagos_cann` backend uses host-side length metadata.
+
+
 
 
 #### Running with Empty Install

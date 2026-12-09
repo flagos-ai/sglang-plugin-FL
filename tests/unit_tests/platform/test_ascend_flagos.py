@@ -76,3 +76,32 @@ def test_explicit_torch_fl_cannot_select_another_accelerator(
     monkeypatch.setattr(sys.modules["torch_fl"], "_build_accelerator", lambda: "hygon")
     with pytest.raises(RuntimeError, match="requires Ascend Torch-FL"):
         activate_platform()
+
+
+def test_aclgraph_requires_a_compatible_attention_factory(flagos_device, monkeypatch):
+    from types import ModuleType
+
+    torch_fl = sys.modules["torch_fl"]
+    monkeypatch.setattr(
+        torch_fl, "_C", SimpleNamespace(_capture_acl_graph=object()), raising=False
+    )
+    registry = ModuleType("sglang.srt.layers.attention.attention_registry")
+    registry.ATTENTION_BACKENDS = {
+        "graph_safe": SimpleNamespace(supports_flagos_aclgraph=True),
+    }
+    monkeypatch.setitem(sys.modules, registry.__name__, registry)
+    platform = PlatformFL()
+    assert platform.support_cuda_graph()
+    args = SimpleNamespace(
+        device="flagos",
+        attention_backend="torch_native",
+        disable_cuda_graph=False,
+        disable_custom_all_reduce=False,
+        sampling_backend=None,
+    )
+    platform.apply_server_args_defaults(args)
+    assert args.disable_cuda_graph
+    args.attention_backend = "graph_safe"
+    args.disable_cuda_graph = False
+    platform.apply_server_args_defaults(args)
+    assert not args.disable_cuda_graph
