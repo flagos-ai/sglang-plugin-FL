@@ -20,9 +20,13 @@ from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 
 
 class FlagOSMHATokenToKVPool(MHATokenToKVPool):
-    def _create_buffers(self):
-        if self.head_dim != self.v_head_dim or self.enable_custom_mem_pool:
-            super()._create_buffers()
+    def _create_buffers_normal(self):
+        if (
+            self.head_dim != self.v_head_dim
+            or self.enable_custom_mem_pool
+            or self.kv_cache_layout != "nhd"
+        ):
+            super()._create_buffers_normal()
             return
 
         shape = (self.size + self.page_size, self.head_num, self.head_dim)
@@ -32,12 +36,3 @@ class FlagOSMHATokenToKVPool(MHATokenToKVPool):
             )
         self.k_buffer = list(bank[: self.layer_num].unbind(0))
         self.v_buffer = list(bank[self.layer_num :].unbind(0))
-        buffers = self.k_buffer + self.v_buffer
-        self.data_ptrs = torch.tensor(
-            [buf.data_ptr() for buf in buffers], dtype=torch.uint64, device=self.device
-        )
-        self.k_data_ptrs = self.data_ptrs[: self.layer_num]
-        self.v_data_ptrs = self.data_ptrs[self.layer_num :]
-        self.data_strides = torch.tensor(
-            [buf.stride(0) * buf.element_size() for buf in buffers], device=self.device
-        )
