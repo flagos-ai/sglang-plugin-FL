@@ -252,7 +252,7 @@ def _init_dispatch(config: dict) -> None:
 # ─── Dispatch AROUND hook ────────────────────────────────────────────────────
 
 
-def _make_dispatch_hook(config: dict = None):
+def _make_dispatch_hook(config: dict = None, *, use_native_forward: bool = False):
     """Build the AROUND hook for MultiPlatformOp.dispatch_forward.
 
     The hook intercepts dispatch_forward() for ops that have bridge-layer
@@ -337,10 +337,9 @@ def _make_dispatch_hook(config: dict = None):
         # Find bridge function for this op (supports subclasses via MRO)
         bridge_fn = _find_bridge(op_cls)
         if bridge_fn is None:
-            # No bridge registered: return forward_cuda directly to bypass dispatch_forward.
-            # This allows unregistered OOT ops (e.g., MoE before bridge is added) to use
-            # their native CUDA implementation instead of falling into forward_native.
-            result = self.forward_cuda
+            # Native Host tensors use Torch-FL through the op's ATen implementation.
+            # The stock NVIDIA runtime can call its CUDA-specific implementation.
+            result = self.forward_native if use_native_forward else self.forward_cuda
             self._fl_cached_fn = result
             return result
 
@@ -478,7 +477,6 @@ def _setup_communicator_hooks():
         full method intercept for FlagCX coverage on composite operations
     """
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
-
     _GC_TARGET = "sglang.srt.distributed.parallel_state.GroupCoordinator"
 
     # ── __init__ hook: create and attach CommunicatorFL ──
@@ -756,12 +754,21 @@ def load_plugin():
         logger.setLevel(logging.WARNING)
 
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+    from sglang_fl.nvidia_torch_fl import is_requested
+
+    native_nvidia = is_requested()
+    if native_nvidia:
+        from sglang_fl.utils import get_device_info
+
+        get_device_info()
 
     # 0. Build unified config (YAML + env vars)
     config = _build_config()
 
     # 1. FlagGems ATen ops
-    _setup_flaggems(config)
+    # Torch-FL owns ATen dispatch, including its Native Host FlagGems routes.
+    if not native_nvidia:
+        _setup_flaggems(config)
 
     # 2. Initialize dispatch system (OpManager + backends + policy)
     _init_dispatch(config)
@@ -771,9 +778,17 @@ def load_plugin():
         os.environ.get("SGLANG_FL_OOT_ENABLED", "1"), default=True
     )
     if oot_enabled:
+        dispatch_target = (
+            "sglang.srt.layers.utils.multi_platform.MultiPlatformOp.dispatch_forward"
+        )
+        if native_nvidia:
+            from importlib.util import find_spec
+
+            if find_spec("sglang.kernels") is not None:
+                dispatch_target = "sglang.kernels.fused_op.BaseFusedOp._resolve_forward_method"
         HookRegistry.register(
-            "sglang.srt.layers.utils.multi_platform.MultiPlatformOp.dispatch_forward",
-            _make_dispatch_hook(config),
+            dispatch_target,
+            _make_dispatch_hook(config, use_native_forward=native_nvidia),
             HookType.AROUND,
         )
         # Patch FLA functions to use dispatch mechanism

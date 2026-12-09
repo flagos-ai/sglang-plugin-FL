@@ -63,7 +63,10 @@ class CudaBackend(Backend):
                 from sglang.srt.platforms import current_platform
 
                 vendor = getattr(current_platform, "_vendor_name", None)
-                CudaBackend._available = vendor in self._CUDA_COMPATIBLE_VENDORS
+                CudaBackend._available = (
+                    vendor in self._CUDA_COMPATIBLE_VENDORS
+                    and not getattr(current_platform, "is_nvidia_torch_fl", False)
+                )
             except (ImportError, Exception):
                 CudaBackend._available = False
         return CudaBackend._available

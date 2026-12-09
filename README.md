@@ -104,6 +104,23 @@ cd FlagCX && make USE_NVIDIA=1
 export FLAGCX_PATH="$PWD"
 ```
 
+### NVIDIA Native Host with CPU PyTorch
+
+Install CPU PyTorch, the NVIDIA Native Host wheel of Torch-FL, and its
+compatible FlagGems and FlagTree wheels. Install the SGLang runtime and the
+plugin into the same environment, keeping the CPU PyTorch installation.
+Select the platform before starting a worker.
+
+```bash
+export SGLANG_PLATFORM=sglang_fl
+export SGLANG_FL_NVIDIA_RUNTIME=flagos
+export FLAGOS_DISABLE_CPU_FALLBACK=1
+```
+
+This profile selects the `flagos` tensor device and the Triton attention
+backend by default. Torch-FL manages ATen dispatch, and the plugin continues
+to select fused operators through its existing dispatcher.
+
 ### Option B: Empty Install (Multi-Chip / Non-CUDA)
 
 For running on non-NVIDIA hardware (Ascend, MUSA, etc.), use SGLang's **empty install** mode. This installs SGLang's pure Python code without pulling in CUDA-specific dependencies (torch, torchao, flashinfer, etc.), avoiding conflicts with vendor-specific PyTorch builds.
