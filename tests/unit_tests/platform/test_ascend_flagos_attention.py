@@ -34,13 +34,13 @@ def test_contiguous_layer_bank_keeps_kv_pointer_order():
     pool.store_dtype = torch.bfloat16
     pool.enable_custom_mem_pool = False
     pool.memory_saver_adapter = SimpleNamespace(region=lambda _: nullcontext())
-    pool._create_buffers()
+    pool.kv_cache_layout = "nhd"
+    pool._create_buffers_normal()
     banks = pool.k_buffer + pool.v_buffer
     addresses = [buffer.data_ptr() for buffer in banks]
     assert len({buffer.untyped_storage().data_ptr() for buffer in banks}) == 1
-    assert pool.data_ptrs.tolist() == addresses
-    assert pool.k_data_ptrs.tolist() == addresses[:3]
-    assert pool.v_data_ptrs.tolist() == addresses[3:]
+    assert addresses == sorted(set(addresses))
+    assert all(buf.shape == (24, 2, 4) for buf in banks)
 
 
 def test_prefill_mask_and_token_gather_are_request_local(monkeypatch):

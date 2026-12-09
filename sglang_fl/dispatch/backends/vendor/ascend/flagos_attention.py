@@ -102,11 +102,18 @@ class FlagOSCANNBackend(TorchNativeAttnBackend):
         seq_lens,
         extend_prefix_lens,
         extend_seq_lens,
+        encoder_lens=None,
         scaling=None,
         enable_gqa=False,
         causal=False,
+        is_cross_attn=False,
+        sliding_window_size=None,
     ):
-        if not self._has_fia_layout(query, output, k_cache, v_cache):
+        if (
+            is_cross_attn
+            or sliding_window_size is not None
+            or not self._has_fia_layout(query, output, k_cache, v_cache)
+        ):
             return super()._run_sdpa_forward_extend(
                 query,
                 output,
@@ -117,9 +124,12 @@ class FlagOSCANNBackend(TorchNativeAttnBackend):
                 seq_lens,
                 extend_prefix_lens,
                 extend_seq_lens,
-                scaling,
-                enable_gqa,
-                causal,
+                encoder_lens,
+                scaling=scaling,
+                enable_gqa=enable_gqa,
+                causal=causal,
+                is_cross_attn=is_cross_attn,
+                sliding_window_size=sliding_window_size,
             )
         return self._run_requests(
             query,
@@ -144,11 +154,18 @@ class FlagOSCANNBackend(TorchNativeAttnBackend):
         req_to_token,
         req_pool_indices,
         seq_lens,
+        encoder_lens=None,
         scaling=None,
         enable_gqa=False,
         causal=False,
+        is_cross_attn=False,
+        sliding_window_size=None,
     ):
-        if not self._has_fia_layout(query, output, k_cache, v_cache):
+        if (
+            is_cross_attn
+            or sliding_window_size is not None
+            or not self._has_fia_layout(query, output, k_cache, v_cache)
+        ):
             return super()._run_sdpa_forward_decode(
                 query,
                 output,
@@ -157,9 +174,12 @@ class FlagOSCANNBackend(TorchNativeAttnBackend):
                 req_to_token,
                 req_pool_indices,
                 seq_lens,
-                scaling,
-                enable_gqa,
-                causal,
+                encoder_lens,
+                scaling=scaling,
+                enable_gqa=enable_gqa,
+                causal=causal,
+                is_cross_attn=is_cross_attn,
+                sliding_window_size=sliding_window_size,
             )
         lengths = seq_lens.tolist()
         return self._run_requests(

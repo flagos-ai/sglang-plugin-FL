@@ -78,6 +78,26 @@ def test_explicit_torch_fl_cannot_select_another_accelerator(
         activate_platform()
 
 
+def test_sglang_worker_device_config_accepts_flagos(flagos_device, monkeypatch):
+    from importlib.metadata import version
+
+    from packaging.version import Version
+
+    if Version(version("sglang")) < Version("0.5.18"):
+        pytest.skip("This SGLang release predates OOT worker device support")
+    from sglang.srt import platforms
+
+    platform = PlatformFL()
+    monkeypatch.setitem(vars(platforms), "current_platform", platform)
+    from sglang.srt.configs import device_config
+
+    monkeypatch.setattr(device_config, "current_platform", platform)
+    monkeypatch.setattr(torch, "device", lambda name: SimpleNamespace(type=name))
+    config = device_config.DeviceConfig("flagos", 1)
+    assert config.device.type == "flagos"
+    assert config.gpu_id == 1
+
+
 def test_aclgraph_requires_a_compatible_attention_factory(flagos_device, monkeypatch):
     from types import ModuleType
 
