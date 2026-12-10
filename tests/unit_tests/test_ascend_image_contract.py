@@ -11,8 +11,8 @@ payload, and the job-time verifier asserts plugin-owned facts only.
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
+from pathlib import Path
 
 import yaml
 
@@ -25,7 +25,7 @@ _ASCEND_CONFIG = _ROOT / ".github" / "configs" / "ascend.yml"
 _PLATFORM_CONFIG = _ROOT / "tests" / "platforms" / "ascend.yaml"
 _PYPROJECT = _ROOT / "pyproject.toml"
 _RUNTIME_TAG = (
-    "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-ascend-cann9.2.1-910c:2.3.0"
+    "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-ascend-cann9.0.0-910c:2.3.0"
 )
 
 

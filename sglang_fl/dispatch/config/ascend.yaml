@@ -63,6 +63,20 @@ flagos_blacklist:
   - true_divide_
   - addmm
   - masked_scatter_
+  # FlagTree 0.7.0+ascend3.5 cannot lower the mixed-type pow in FlagGems
+  # gelu_tanh (KeyError: float32/int32). Keep gelu on torch_npu until the
+  # Runtime carries the fixed FlagTree/FlagGems pairing.
+  - gelu
+  # FlagGems 5.4.0 launches a zero-grid copy kernel for empty lift_fresh
+  # tensors; CANN 9.0 rejects grid=0 during model initialization. Keep these
+  # copies on torch_npu until the Runtime carries the guarded FlagGems #6802
+  # implementation.
+  - lift_fresh
+  - lift_fresh_copy
+  # FlagGems' shared multinomial uses the current device for Philox state and
+  # kernel launch (FlagGems#10967). On TP2 offline inference this produced
+  # repeated garbage tokens; keep sampling on native torch_npu until fixed.
+  - multinomial
 
 # OOT dispatch blacklist (SGLang op class names, not ATen op names): none by
 # default. Keep MRotaryEmbedding enabled so the 0.5.18 acceptance matrix tests

@@ -1,6 +1,7 @@
 # The build context is assembled outside the repository: it carries only
-# this containerfile and the staged artifacts directory (two wheels + the Runtime's constraints), all as read-only bind
-# mounts inside the containerfile.
+# this containerfile and the staged artifacts directory (two wheels, the
+# vendor kernel archive, Runtime constraints and product constraints), all as
+# read-only bind mounts inside the containerfile.
 **
 !runtime-0.5.18.containerfile
 !artifacts/

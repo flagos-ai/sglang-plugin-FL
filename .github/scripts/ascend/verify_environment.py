@@ -82,8 +82,8 @@ def collected_entry_points() -> dict[str, dict[str, str]]:
     from importlib import metadata
 
     groups: dict[str, dict[str, str]] = {}
-    for entry_point in metadata.entry_points():
-        if entry_point.group in EXPECTED_ENTRY_POINTS:
+    for group in EXPECTED_ENTRY_POINTS:
+        for entry_point in metadata.entry_points(group=group):
             groups.setdefault(entry_point.group, {})[entry_point.name] = (
                 entry_point.value
             )
