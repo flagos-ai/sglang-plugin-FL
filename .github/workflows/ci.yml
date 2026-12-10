@@ -170,6 +170,14 @@ jobs:
       run_benchmark: ${{ fromJson(needs.discover.outputs.run_benchmark) }}
     secrets: inherit
 
+  test-ascend-torch-fl:
+    needs: discover
+    if: contains(fromJson(needs.discover.outputs.platforms), 'ascend')
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/_ascend_torch_fl_test.yml
+
   test-musa:
     needs: discover
     if: contains(fromJson(needs.discover.outputs.platforms), 'musa')
@@ -233,6 +241,7 @@ jobs:
       - discover
       - test-nvidia
       - test-ascend
+      - test-ascend-torch-fl
       - test-musa
       - test-thead
       - test-enflame
@@ -248,6 +257,7 @@ jobs:
           DISCOVER_RESULT:  ${{ needs.discover.result }}
           NVIDIA_RESULT:    ${{ needs.test-nvidia.result }}
           ASCEND_RESULT:    ${{ needs.test-ascend.result }}
+          ASCEND_TORCH_FL_RESULT: ${{ needs.test-ascend-torch-fl.result }}
           MUSA_RESULT:      ${{ needs.test-musa.result }}
           THEAD_RESULT:     ${{ needs.test-thead.result }}
           ENFLAME_RESULT:   ${{ needs.test-enflame.result }}
@@ -282,6 +292,7 @@ jobs:
 
           check_optional "test-nvidia"   "$NVIDIA_RESULT"
           check_optional "test-ascend"  "$ASCEND_RESULT"
+          check_optional "test-ascend-torch-fl" "$ASCEND_TORCH_FL_RESULT"
           check_optional "test-musa"    "$MUSA_RESULT"
           check_optional "test-thead"   "$THEAD_RESULT"
           check_optional "test-enflame" "$ENFLAME_RESULT"

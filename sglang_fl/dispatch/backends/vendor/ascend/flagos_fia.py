@@ -21,8 +21,6 @@ import os
 
 import torch
 
-from torch_fl.accelerator.ascend.acl_stream import current_acl_raw_stream
-
 
 def _check(status, operation):
     if status:
@@ -141,6 +139,8 @@ class AttentionPlan:
     def enqueue(self):
         if not self._handle.value:
             raise RuntimeError("CANN attention plan is closed")
+        from torch_fl.accelerator.ascend.acl_stream import current_acl_raw_stream
+
         _check(
             self._library.sglang_fl_fia_enqueue(
                 self._handle,
