@@ -15,6 +15,14 @@
 # SGLang-FL Dispatch Configuration for NVIDIA GPU
 prefer: flagos
 
+op_backends:
+  chunk_gated_delta_rule:
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - vendor
+  fused_moe:
+    - vendor
+
 # Keep TopK on SGLang's complete forward_cuda path so its output-format,
 # symmetric-memory, and waterfill handling remain intact. Other OOT bridges
 # remain enabled.
