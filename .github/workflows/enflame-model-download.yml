@@ -1,0 +1,63 @@
+# THROWAWAY workflow — populate the enflame (GCU S60) runner model store.
+#
+# This PR exists ONLY to download the 4 Qwen models the enflame e2e cases
+# reference onto the enflame pool's model store (/data/models/Qwen; the S60
+# runners mount the host's whole /data, see .github/configs/enflame.yml). It
+# is NOT meant to be merged: ci.yml is deleted on this branch so no other
+# platform runs; close the PR once the store is populated ("下完就关").
+# Same recipe as chore/thead-model-download (PR #118) and
+# chore/musa-model-download (PR #191).
+#
+# Runs in the enflame CI image with the /data mount and --user root, but
+# needs no GCU devices. Six matrix slots are dispatched concurrently so
+# every online runner in the pool gets covered (the pool is known to have
+# >=3 machines with heterogeneous /data; extra slots re-hit covered machines
+# and fast-skip in seconds). The script is idempotent, so failed/re-run
+# jobs resume instead of restarting the ~130 GB transfer.
+name: enflame model download
+
+on:
+  push:
+    branches: [chore/enflame-model-download]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  download:
+    name: download (enflame-${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      # The matrix value is intentionally only a unique job slot; scheduling
+      # still uses the shared label below and GitHub assigns each slot to an
+      # available runner.
+      matrix:
+        runner: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+      max-parallel: 12
+    runs-on: ci-sglang-plugin-fl-enflame
+    timeout-minutes: 300
+    container:
+      image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl:0.2.0-enflame-ci
+      options: >-
+        --user root
+        -v /data:/data
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Store inventory (before)
+        run: |
+          echo "hostname: $(hostname)"
+          python3 .github/scripts/enflame/host_name.py || echo "note: host name via docker.sock unavailable"
+          df -h /data || true
+          mount | grep -E " /data(/| )" || echo "note: /data not a distinct mount in this container"
+          ls -la /data/ 2>/dev/null || echo "note: /data listing failed"
+          ls -la /data/models/ 2>/dev/null || echo "note: /data/models missing"
+          ls -la /data/models/Qwen/ 2>/dev/null || echo "note: /data/models/Qwen missing"
+
+      - name: Download models into the enflame store
+        run: bash .github/scripts/enflame/download_models.sh
+
+      - name: Final listing
+        run: |
+          ls -la /data/models/Qwen/
+          du -sh /data/models/Qwen/* 2>/dev/null || true
