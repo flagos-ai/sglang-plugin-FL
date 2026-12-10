@@ -68,10 +68,18 @@ jobs:
           ref: c8a0c0108df456f439a3d8ef824c097a2328fd1d
           path: .ci/sglang
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: ${{ needs.dependencies.outputs.artifact_name }}
-          path: ${{ runner.temp }}/ascend-wheelhouse
+      - name: Receive the verified Ascend wheelhouse
+        env:
+          TORCH_FL_ARTIFACT_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.dependencies.outputs.artifact_id }}
+          ARTIFACT_NAME: ${{ needs.dependencies.outputs.artifact_name }}
+          ARTIFACT_DIGEST: ${{ needs.dependencies.outputs.artifact_digest }}
+        run: |
+          mkdir "$RUNNER_TEMP/ascend-wheelhouse"
+          python3.11 -I .ci/torch-fl/.github/scripts/receive_cpu_torch.py \
+            --directory "$RUNNER_TEMP/ascend-wheelhouse" --repository "$GITHUB_REPOSITORY" \
+            --artifact-id "$ARTIFACT_ID" --run-id "$GITHUB_RUN_ID" \
+            --name "$ARTIFACT_NAME" --sha256 "$ARTIFACT_DIGEST"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ascend-torch-fl-main-wheel
@@ -84,9 +92,12 @@ jobs:
           TORCH_FL_VENV_ROOT: ${{ runner.temp }}/torch-fl-venv
           TORCH_FL_CPU_TORCH_WHEELHOUSE: ${{ runner.temp }}/ascend-wheelhouse
         run: bash .github/scripts/set_env.sh --platform ascend
-      - name: Install the compiled wheel and SGLang Empty
+      - name: Install the compiled Torch-FL wheel
+        run: python -m pip install --no-index --no-deps "$RUNNER_TEMP"/torch-fl-main/*.whl
+      - name: Install SGLang Empty and the plugin
+        env:
+          SGLANG_BUILD_RUST_EXTS: none
         run: |
-          python -m pip install --no-index --no-deps "$RUNNER_TEMP"/torch-fl-main/*.whl
           cp .ci/sglang/python/pyproject_other.toml .ci/sglang/python/pyproject.toml
           printf 'torch==2.10.0+cpu\nnumpy<2\n' > "$RUNNER_TEMP/ascend-constraints.txt"
           python -m pip install -c "$RUNNER_TEMP/ascend-constraints.txt" './.ci/sglang/python[srt_empty]' .
