@@ -327,12 +327,11 @@ def install_flagcx_deepep_ht():
                     previous_event.current_stream_wait()
                 affinity = _rank_mask(topk_ids, self.num_local_experts, 0, _WORLD)
                 peer_node = (1 - rank // _RANKS_PER_NODE) * _RANKS_PER_NODE
-                remote_rows = (
-                    affinity[:, peer_node : peer_node + _RANKS_PER_NODE]
-                    .any(dim=1)
-                    .nonzero()
-                    .flatten()
-                )
+                # The FlagGems MUSA any kernel can misread the strided node slice.
+                peer_mask = affinity[
+                    :, peer_node : peer_node + _RANKS_PER_NODE
+                ].contiguous()
+                remote_rows = peer_mask.any(dim=1).nonzero().flatten()
                 tokens_per_rank = affinity.sum(0, dtype=torch.int32)
             shape = (self.hidden_size, self.router_topk, str(a.dtype), cap)
             layout = [None] * _WORLD
