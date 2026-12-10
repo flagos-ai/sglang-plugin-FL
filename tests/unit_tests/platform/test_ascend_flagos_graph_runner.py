@@ -17,6 +17,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from sglang.srt.platforms.interface import SRTPlatform
+
+if not hasattr(SRTPlatform, "get_full_graph_backend_cls"):
+    pytest.skip(
+        "SGLang does not expose the full graph backend hook", allow_module_level=True
+    )
+
 from sglang_fl.dispatch.backends.vendor.ascend.flagos_graph_runner import (
     FullACLGraphBackend,
 )
