@@ -98,10 +98,13 @@ jobs:
         env:
           SGLANG_BUILD_RUST_EXTS: none
         run: |
+          REPO_ROOT="$PWD/.ci/torch-fl"
+          source "$REPO_ROOT/.github/scripts/lib/proxy_route.sh"
+          source "$REPO_ROOT/.github/scripts/lib/set_env_common.sh"
           cp .ci/sglang/python/pyproject_other.toml .ci/sglang/python/pyproject.toml
           printf 'torch==2.10.0+cpu\nnumpy<2\n' > "$RUNNER_TEMP/ascend-constraints.txt"
-          python -m pip install -c "$RUNNER_TEMP/ascend-constraints.txt" './.ci/sglang/python[srt_empty]' .
-      - name: Verify the installed Native Host stack
+          PIP_RETRY_NO_CACHE=0 pip_retry -c "$RUNNER_TEMP/ascend-constraints.txt" './.ci/sglang/python[srt_empty]' .
+      - name: Verify the installed Torch-FL backend
         env:
           SGLANG_PLATFORM: sglang_fl
           SGLANG_FL_ASCEND_RUNTIME: flagos
@@ -128,5 +131,11 @@ jobs:
           result = x + 1
           assert result.device.type == "flagos"
           torch.testing.assert_close(result.cpu(), torch.tensor([2.0, 3.0]))
+          print("Verified Ascend FlagOS addition with CPU PyTorch and CPU fallback disabled")
           PY
-          python -m pytest -q tests/unit_tests/platform/test_ascend_flagos*.py
+      - name: Run Ascend plugin unit tests
+        env:
+          SGLANG_USE_CPU_ENGINE: "1"
+          # An empty allowlist keeps platform auto-discovery out of the mock-based tests.
+          SGLANG_PLUGINS: ","
+        run: python -m pytest -q tests/unit_tests/platform/test_ascend_flagos*.py
