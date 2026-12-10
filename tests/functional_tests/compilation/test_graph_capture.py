@@ -61,6 +61,11 @@ def _platform_for(device_type: str):
 
     platform = PlatformFL.__new__(PlatformFL)
     platform._device_type = device_type
+    platform._vendor_name = {
+        "cuda": "nvidia",
+        "musa": "mthreads",
+        "npu": "ascend",
+    }.get(device_type, "")
     return platform
 
 
