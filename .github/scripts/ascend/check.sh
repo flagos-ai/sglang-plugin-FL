@@ -31,6 +31,26 @@ echo "PATH=$PATH"
 echo "ASCEND_TOOLKIT_HOME=${ASCEND_TOOLKIT_HOME:-<unset>}"
 echo "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-<unset>}"
 
+# TEMP diagnostic only: identify the container sharing the NPU on a -8020
+# runner. Print no environment values and remove nothing.
+if [ -S /var/run/docker.sock ] && command -v curl >/dev/null 2>&1; then
+  echo "--- TEMP host containers (names/images/states/labels only) ---"
+  curl --silent --show-error --unix-socket /var/run/docker.sock \
+    'http://localhost/containers/json?all=1' 2>/dev/null | python3 -c '
+import json, sys
+items = json.load(sys.stdin)
+for item in items:
+    print(json.dumps({
+        "id": item.get("Id", "")[:12],
+        "names": item.get("Names", []),
+        "image": item.get("Image"),
+        "state": item.get("State"),
+        "status": item.get("Status"),
+        "labels": item.get("Labels") or {},
+    }, sort_keys=True))
+' || true
+fi
+
 echo "--- Ascend directories ---"
 for d in \
   /usr/local/Ascend \
