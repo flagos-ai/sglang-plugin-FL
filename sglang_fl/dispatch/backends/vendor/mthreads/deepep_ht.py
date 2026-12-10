@@ -1,0 +1,428 @@
+# Copyright 2026 FlagOS Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Two-node MUSA DeepEP Normal dispatcher using a FlagCX peer exchange."""
+
+import logging
+import os
+import socket
+from dataclasses import dataclass
+from functools import wraps
+from math import prod
+from pathlib import Path
+
+import torch
+import torch.distributed as dist
+
+logger = logging.getLogger(__name__)
+
+_RANKS_PER_NODE = 8
+_WORLD = 2 * _RANKS_PER_NODE
+_GROUP_SIZE = 128
+_backend = None
+_patched = False
+
+
+@dataclass(frozen=True)
+class _Field:
+    dtype: torch.dtype
+    dims: tuple
+    size: int
+
+
+def _pack(tensors):
+    fields = tuple(
+        _Field(t.dtype, tuple(t.shape[1:]), prod(t.shape[1:]) * t.element_size())
+        for t in tensors
+    )
+    rows = tensors[0].shape[0]
+    packet = torch.cat(
+        [
+            t.contiguous().view(torch.uint8).reshape(rows, field.size)
+            for t, field in zip(tensors, fields)
+        ],
+        dim=1,
+    )
+    return packet, fields
+
+
+def _unpack(packet, fields):
+    chunks = packet.split([field.size for field in fields], dim=1)
+    return tuple(
+        chunk.clone(memory_format=torch.contiguous_format)
+        .view(field.dtype)
+        .reshape(packet.shape[0], *field.dims)
+        for chunk, field in zip(chunks, fields)
+    )
+
+
+def _rank_mask(ids, local_experts, first, count):
+    ranks = torch.arange(first, first + count, device=ids.device)
+    return (ids.div(local_experts, rounding_mode="floor")[..., None] == ranks).any(
+        dim=1
+    )
+
+
+@dataclass
+class _DispatchState:
+    local_rows: int
+    remote_rows: torch.Tensor
+    imported_rows: int
+    packed_rows: torch.Tensor
+    send_counts: list
+    recv_counts: list
+
+
+class _TwoNodeTransport:
+    def __init__(self, cpu_group, bitcode, device, capacity, device_backend):
+        from flaggems_sglang.communication.flagcx import PairedExchange
+
+        self.rank = dist.get_rank(cpu_group)
+        self.intra_rank = self.rank % _RANKS_PER_NODE
+        self.node_begin = self.rank - self.intra_rank
+        self.peer = self.rank ^ _RANKS_PER_NODE
+        self.cpu_group = cpu_group
+        self.stream = torch.musa.current_stream(device)
+        self.capacity = capacity
+        # All ranks create the subgroups in a common order.
+        self.local_cpu = self.local_device = None
+        for start in (0, _RANKS_PER_NODE):
+            ranks = list(range(start, start + _RANKS_PER_NODE))
+            cpu = dist.new_group(ranks, backend="gloo")
+            gpu = dist.new_group(ranks, backend=device_backend)
+            if start == self.node_begin:
+                self.local_cpu, self.local_device = cpu, gpu
+        self.exchange = PairedExchange(cpu_group, self.peer, capacity, device, bitcode)
+        self.in_flight = False
+
+    def dispatch(
+        self, x, ids, weights, local_experts, remote_rows, imported, alignment
+    ):
+        if self.in_flight:
+            raise RuntimeError("FlagCX DeepEP Normal dispatch already in flight")
+        self.in_flight = True
+        activations = x if isinstance(x, tuple) else (x,)
+        packed, fields = _pack((*activations, ids.to(torch.int32), weights))
+        local_rows, width = packed.shape
+        rx = packed.new_empty((imported, width))
+        self.exchange.exchange(packed.index_select(0, remote_rows), rx)
+        all_rows = torch.cat((packed, rx), dim=0)
+        index = len(activations)
+        ids_offset = sum(field.size for field in fields[:index])
+        combined_ids = (
+            all_rows[:, ids_offset : ids_offset + fields[index].size]
+            .clone(memory_format=torch.contiguous_format)
+            .view(torch.int32)
+        )
+        masks = _rank_mask(
+            combined_ids, local_experts, self.node_begin, _RANKS_PER_NODE
+        )
+        # Pack by destination rank, preserving the incoming row order in each
+        # segment. The inverse exchange can then reuse the exact same splits.
+        _, source_rows = masks.T.contiguous().nonzero(as_tuple=True)
+        # MUSA index_add_ requires a contiguous index for the ordered fold.
+        source_rows = source_rows.contiguous()
+        send_counts = masks.sum(dim=0, dtype=torch.int64).tolist()
+        counts = [None] * _RANKS_PER_NODE
+        dist.all_gather_object(counts, send_counts, group=self.local_cpu)
+        recv_counts = [count[self.intra_rank] for count in counts]
+        recv = all_rows.new_empty((sum(recv_counts), width))
+        dist.all_to_all_single(
+            recv,
+            all_rows.index_select(0, source_rows),
+            recv_counts,
+            send_counts,
+            group=self.local_device,
+        )
+        received = _unpack(recv, fields)
+        local_ids = received[-2] - self.rank * local_experts
+        valid = (local_ids >= 0) & (local_ids < local_experts)
+        local_ids = torch.where(valid, local_ids, -1).to(ids.dtype)
+        local_weights = torch.where(valid, received[-1], 0)
+        expert_numbers = torch.arange(local_experts, device=ids.device)
+        tokens = (local_ids[..., None] == expert_numbers).sum((0, 1))
+        if alignment != 1:
+            tokens = (tokens + alignment - 1) // alignment * alignment
+        result_x = received[:index] if index == 2 else received[0]
+        # Some FP8 kernels expect column-major scales.
+        if index == 2 and activations[1].stride(0) == 1:
+            result_x = result_x[0], result_x[1].T.contiguous().T
+        state = _DispatchState(
+            local_rows,
+            remote_rows,
+            imported,
+            source_rows,
+            send_counts,
+            recv_counts,
+        )
+        return result_x, local_ids, local_weights, tokens.tolist(), state
+
+    def combine(self, x, state):
+        returned = x.new_empty((sum(state.send_counts), x.size(1)))
+        dist.all_to_all_single(
+            returned,
+            x.contiguous(),
+            state.send_counts,
+            state.recv_counts,
+            group=self.local_device,
+        )
+        subtotal = torch.zeros(
+            (state.local_rows + state.imported_rows, x.size(1)),
+            dtype=torch.float32,
+            device=x.device,
+        )
+        first = 0
+        for count in state.send_counts:
+            end = first + count
+            if count:
+                # Each expert rank contributes at most once to a source row.
+                # Separate iterations preserve the physical expert rank order.
+                subtotal.index_add_(
+                    0, state.packed_rows[first:end], returned[first:end].float()
+                )
+            first = end
+        local = subtotal[: state.local_rows]
+        peer = subtotal.new_empty((state.remote_rows.numel(), x.size(1)))
+        self.exchange.exchange(subtotal[state.local_rows :].contiguous(), peer)
+        local.index_add_(0, state.remote_rows, peer)
+        result = local.to(x.dtype)
+        self.in_flight = False
+        return result
+
+    def close(self):
+        self.exchange.close()
+        dist.destroy_process_group(self.local_device)
+        dist.destroy_process_group(self.local_cpu)
+
+
+class _CompleteOnCurrentStream:
+    @staticmethod
+    def current_stream_wait():
+        # Normal ops are submitted to the caller stream.
+        pass
+
+
+def _cpu_group_for(dispatcher):
+    from sglang.srt.distributed.parallel_state import get_moe_ep_group
+
+    if not dist.is_initialized() or dist.get_world_size() != _WORLD:
+        return None
+    if dist.get_world_size(dispatcher.group) != _WORLD:
+        return None
+    try:
+        coordinator = get_moe_ep_group()
+    except AssertionError:
+        return None
+    if dist.get_process_group_ranks(
+        coordinator.cpu_group
+    ) != dist.get_process_group_ranks(dispatcher.group):
+        return None
+    return coordinator.cpu_group, dist.get_backend(coordinator.device_group)
+
+
+def _max_tokens():
+    from sglang.srt.server_args import get_global_server_args
+
+    args = get_global_server_args()
+    if args.enable_two_batch_overlap:
+        return 0
+    return args.chunked_prefill_size or 0
+
+
+def _eligible(x, ids, weights, normal, limit):
+    activations = x if isinstance(x, tuple) else (x,)
+    if len(activations) not in (1, 2):
+        return False
+    a = activations[0]
+    if (
+        a.device.type != "musa"
+        or ids.ndim != 2
+        or a.shape != (ids.shape[0], normal.hidden_size)
+        or not (ids.device == weights.device == a.device)
+        or ids.shape != weights.shape
+        or ids.shape[1] != normal.router_topk
+        or ids.dtype not in (torch.int32, torch.int64)
+        or weights.dtype != torch.float32
+        or not normal.num_local_experts
+        or normal.num_experts != _WORLD * normal.num_local_experts
+        or normal.overlap_args is not None
+        or not 0 <= a.shape[0] <= limit
+    ):
+        return False
+    if len(activations) == 1:
+        return a.dtype == torch.bfloat16
+    scales = activations[1]
+    return (
+        a.dtype == torch.float8_e4m3fn
+        and normal.hidden_size % _GROUP_SIZE == 0
+        and scales.device == a.device
+        and scales.dtype == torch.float32
+        and scales.shape == (ids.shape[0], normal.hidden_size // _GROUP_SIZE)
+    )
+
+
+def install_flagcx_deepep_ht():
+    """Install the selected MUSA Normal implementation before model creation."""
+    global _patched
+    if _patched:
+        return
+    import sglang.srt.layers.moe.token_dispatcher.deepep as mod
+    import sglang.srt.distributed as distributed
+    import sglang.srt.distributed.parallel_state as parallel_state
+
+    bitcode = os.environ.get("SGLANG_FL_MUSA_FLAGCX_BITCODE")
+    if not bitcode or not Path(bitcode).is_file():
+        raise RuntimeError(
+            "SGLANG_FL_MUSA_FLAGCX_BITCODE must point to the linked MP31 FlagCX device bitcode"
+        )
+    normal_type = mod._DeepEPDispatcherImplNormal
+
+    class FlagCXNormal(normal_type):
+        _flagcx_state = None
+
+        def _dispatch_core(self, x, topk_ids, topk_weights, previous_event):
+            global _backend
+            a = x[0] if isinstance(x, tuple) else x
+            # MUSA ACE owns its layout; the FlagCX implementation uses the
+            # standard Normal dispatch layout. Graph paths remain native.
+            if (
+                a.device.type != "musa"
+                or getattr(mod, "_use_musa_ace", False)
+                or torch.musa.is_current_stream_capturing()
+            ):
+                return super()._dispatch_core(x, topk_ids, topk_weights, previous_event)
+            groups = _cpu_group_for(self)
+            if groups is None:
+                return super()._dispatch_core(x, topk_ids, topk_weights, previous_event)
+            cpu, device_backend = groups
+            cap = _max_tokens()
+            rank = dist.get_rank(cpu)
+            h = self.hidden_size
+            capacity = cap * max(4 * h, 2 * h + self.router_topk * 8)
+            local_ok = _eligible(x, topk_ids, topk_weights, self, cap)
+            local_ok = local_ok and (
+                _backend is None
+                or (
+                    _backend.cpu_group is cpu
+                    and capacity <= _backend.capacity
+                    and _backend.stream.musa_stream
+                    == torch.musa.current_stream(a.device).musa_stream
+                )
+            )
+            remote_rows = None
+            tokens_per_rank = None
+            if local_ok:
+                if previous_event is not None:
+                    previous_event.current_stream_wait()
+                affinity = _rank_mask(topk_ids, self.num_local_experts, 0, _WORLD)
+                peer_node = (1 - rank // _RANKS_PER_NODE) * _RANKS_PER_NODE
+                remote_rows = (
+                    affinity[:, peer_node : peer_node + _RANKS_PER_NODE]
+                    .any(dim=1)
+                    .nonzero()
+                    .flatten()
+                )
+                tokens_per_rank = affinity.sum(0, dtype=torch.int32)
+            shape = (self.hidden_size, self.router_topk, str(a.dtype), cap)
+            layout = [None] * _WORLD
+            dist.all_gather_object(
+                layout,
+                (
+                    local_ok,
+                    shape,
+                    remote_rows.numel() if local_ok else 0,
+                    socket.gethostname() if _backend is None else None,
+                ),
+                group=cpu,
+            )
+            if not all(item[0] and item[1] == shape for item in layout):
+                return super()._dispatch_core(x, topk_ids, topk_weights, previous_event)
+            if _backend is None:
+                hosts = [r[3] for r in layout]
+                if (
+                    len(set(hosts[:_RANKS_PER_NODE])) != 1
+                    or len(set(hosts[_RANKS_PER_NODE:])) != 1
+                    or hosts[0] == hosts[_RANKS_PER_NODE]
+                ):
+                    return super()._dispatch_core(
+                        x, topk_ids, topk_weights, previous_event
+                    )
+                _backend = _TwoNodeTransport(
+                    cpu, bitcode, a.device, capacity, device_backend
+                )
+                logger.info("MUSA DeepEP Normal using FlagCX and Triton on two nodes")
+            align = (
+                self._expert_alignment()
+                if hasattr(self, "_expert_alignment")
+                else (
+                    mod.deep_gemm_wrapper.DEEPGEMM_BLOCK_M
+                    if mod.deep_gemm_wrapper.ENABLE_JIT_DEEPGEMM
+                    else 1
+                )
+            )
+            out, ids, weights, counts, self._flagcx_state = _backend.dispatch(
+                x,
+                topk_ids,
+                topk_weights,
+                self.num_local_experts,
+                remote_rows,
+                layout[rank ^ _RANKS_PER_NODE][2],
+                align,
+            )
+            flat_ids = topk_ids.reshape(-1).to(torch.int64)
+            valid = (flat_ids >= 0) & (flat_ids < self.num_experts)
+            ids_with_sink = torch.where(valid, flat_ids + 1, 0)
+            tokens_per_expert = torch.zeros(
+                self.num_experts + 1, dtype=torch.int32, device=topk_ids.device
+            )
+            tokens_per_expert.scatter_add_(
+                0, ids_with_sink, torch.ones_like(ids_with_sink, dtype=torch.int32)
+            )
+            mod.get_global_expert_distribution_recorder().on_deepep_dispatch_normal(
+                counts,
+                num_tokens_per_rank=tokens_per_rank,
+                num_tokens_per_rdma_rank=affinity.reshape(-1, 2, _RANKS_PER_NODE)
+                .any(dim=2)
+                .sum(0, dtype=torch.int32),
+                num_tokens_per_expert=tokens_per_expert[1:],
+            )
+            return out, ids, weights, counts, _CompleteOnCurrentStream()
+
+        def combine_a(self, hidden_states, topk_ids, topk_weights):
+            if self._flagcx_state is not None:
+                return hidden_states, None
+            return super().combine_a(hidden_states, topk_ids, topk_weights)
+
+        def _combine_core(self, x, previous_event):
+            state = self._flagcx_state
+            if state is None:
+                return super()._combine_core(x, previous_event)
+            out = _backend.combine(x, state)
+            self._flagcx_state = None
+            return out, _CompleteOnCurrentStream()
+
+    native_destroy = parallel_state.destroy_model_parallel
+
+    @wraps(native_destroy)
+    def destroy_model_parallel():
+        global _backend
+        if _backend is not None:
+            _backend.close()
+            _backend = None
+        return native_destroy()
+
+    mod._DeepEPDispatcherImplNormal = FlagCXNormal
+    parallel_state.destroy_model_parallel = destroy_model_parallel
+    distributed.destroy_model_parallel = destroy_model_parallel
+    _patched = True
