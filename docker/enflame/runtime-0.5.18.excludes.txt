@@ -1,0 +1,7 @@
+# Resolver policy for the two SGLang 0.5.18 wheels on the Enflame operations
+# Runtime. uv drops exactly these packages from resolution; nothing is
+# installed, uninstalled or stubbed for them.
+#
+# xgrammar==0.2.1 requires triton on Linux x86_64, but the Runtime ships the
+# compiler as the /opt/flagtree module tree without a pip distribution.
+triton
