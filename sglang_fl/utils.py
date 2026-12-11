@@ -99,6 +99,10 @@ class DeviceInfo:
 
 @lru_cache(maxsize=1)
 def get_device_info() -> Optional[DeviceInfo]:
+    from sglang_fl.nvidia_torch_fl import NvidiaTorchFLDeviceInfo, is_requested
+
+    if is_requested():
+        return NvidiaTorchFLDeviceInfo()
     try:
         return DeviceInfo()
     except Exception as e:

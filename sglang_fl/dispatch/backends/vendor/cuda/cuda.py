@@ -63,7 +63,11 @@ class CudaBackend(Backend):
                 from sglang.srt.platforms import current_platform
 
                 vendor = getattr(current_platform, "_vendor_name", None)
-                CudaBackend._available = vendor in self._CUDA_COMPATIBLE_VENDORS
+                device_type = getattr(current_platform, "device_type", None)
+                CudaBackend._available = (
+                    vendor in self._CUDA_COMPATIBLE_VENDORS
+                    and device_type != "flagos"
+                )
             except (ImportError, Exception):
                 CudaBackend._available = False
         return CudaBackend._available

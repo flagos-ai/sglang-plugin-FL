@@ -115,6 +115,8 @@ class PlatformFL(SRTPlatform):
         env_backend = os.environ.get("SGLANG_FL_DIST_BACKEND", "").strip()
         if env_backend:
             return env_backend
+        if self.is_nvidia_torch_fl:
+            return "flagos"
         # FlagCX if available
         if "FLAGCX_PATH" in os.environ:
             return "flagcx"
@@ -124,6 +126,10 @@ class PlatformFL(SRTPlatform):
     @property
     def vendor_name(self) -> str:
         return self._vendor_name
+
+    @property
+    def is_nvidia_torch_fl(self) -> bool:
+        return self._vendor_name == "nvidia" and self._device_type == "flagos"
 
     # ------------------------------------------------------------------
     # Platform identity overrides
@@ -190,6 +196,9 @@ class PlatformFL(SRTPlatform):
         return self._device_type
 
     def get_device_capability(self, device_id: int = 0) -> Optional[DeviceCapability]:
+        if self.is_nvidia_torch_fl:
+            properties = self._info.torch_device_fn.get_device_properties(device_id)
+            return DeviceCapability(major=properties.major, minor=properties.minor)
         if self._device_type == "cuda":
             major, minor = torch.cuda.get_device_capability(device_id)
             return DeviceCapability(major=major, minor=minor)
@@ -229,6 +238,8 @@ class PlatformFL(SRTPlatform):
 
         Falls back to "torch_native" (PyTorch SDPA) for vendors not in the map.
         """
+        if self.is_nvidia_torch_fl:
+            return "triton"
         return _ATTN_BACKEND_MAP.get(self._vendor_name, "torch_native")
 
     def get_graph_runner_cls(self) -> type:
@@ -307,7 +318,9 @@ class PlatformFL(SRTPlatform):
         return self._device_type == "cuda"
 
     def is_pin_memory_available(self) -> bool:
-        return self._device_type in ("cuda", "npu", "xpu", "musa", "tsingmicro")
+        return self.is_nvidia_torch_fl or self._device_type in (
+            "cuda", "npu", "xpu", "musa", "tsingmicro"
+        )
 
     def supports_fp8(self) -> bool:
         if self._device_type == "cuda":
@@ -364,6 +377,13 @@ class PlatformFL(SRTPlatform):
         NVIDIA is skipped — sglang's own defaulting handles it. For other vendors,
         if the user didn't pick an attention backend, fill from _ATTN_BACKEND_MAP.
         """
+        if self.is_nvidia_torch_fl:
+            server_args.device = self._device_type
+            if server_args.attention_backend is None:
+                server_args.attention_backend = self.get_default_attention_backend()
+            if not self.support_cuda_graph():
+                server_args.disable_cuda_graph = True
+            return
         if self._vendor_name == "kunlunxin":
             server_args.mm_attention_backend = "sdpa"
             server_args.disable_cuda_graph = False
