@@ -704,12 +704,32 @@ def _setup_communicator_hooks():
 # ─── Platform Plugin entry point ─────────────────────────────────────────────
 
 
+def _apply_native_enqueue_policy() -> None:
+    if not _parse_bool(
+        os.environ.get("SGLANG_FL_REQUIRE_NATIVE_ENQUEUES", "0"), default=False
+    ):
+        return
+
+    if torch._C._has_cuda or torch.version.hip is not None:
+        raise RuntimeError("SGLang FL native enqueues require CPU-only PyTorch")
+
+    from torch_fl import native_host
+
+    require = getattr(native_host, "require_native_enqueues", None)
+    if require is None:
+        raise RuntimeError(
+            "Install a Torch-FL Native Host wheel with require_native_enqueues()"
+        )
+    require()
+
+
 def activate_platform() -> str | None:
     """Entry point for sglang.srt.platforms — called during platform discovery.
 
     Returns the fully-qualified class path of PlatformFL if hardware is detected,
     or None if FlagGems DeviceDetector fails (no supported hardware).
     """
+    _apply_native_enqueue_policy()
     from sglang_fl.utils import get_device_info
 
     info = get_device_info()
@@ -747,6 +767,7 @@ def load_plugin():
     global _plugin_active, _plugin_loaded
     if _plugin_loaded:
         return
+    _apply_native_enqueue_policy()
     _plugin_loaded = True
     if _is_rank0():
         logger.info("sglang_fl plugin loading")
