@@ -137,6 +137,34 @@ cd FlagCX && make USE_NVIDIA=1  # or USE_ASCEND=1, USE_MUSA=1
 export FLAGCX_PATH="$PWD"
 ```
 
+For the Ascend Torch-FL path, use SGLang 0.5.18 with the Empty install extra.
+Install a matching CANN build of Torch-FL with official CPU PyTorch and
+compatible FlagGems and FlagTree wheels. Launch the
+SGLang Empty installation with `SGLANG_FL_ASCEND_RUNTIME=flagos`. The plugin
+registers `flagos` as the worker device, selects the Torch-FL process group,
+and uses eager PyTorch attention and sampling by default.
+
+To try the eager BF16 CANN attention route, build the packaged source on the
+Ascend host and select `--attention-backend flagos_cann`.
+
+```sh
+python -m sglang_fl.dispatch.backends.vendor.ascend.build_flagos_fia
+```
+
+The build takes CANN from `ASCEND_HOME_PATH` or `/usr/local/Ascend/cann`.
+A separate output location can be selected with `--output` and used at
+runtime through `SGLANG_FL_ASCEND_FIA_LIBRARY`.
+
+Decode ACLGraph uses the SGLang `get_full_graph_backend_cls` platform hook
+and an Ascend Torch-FL wheel exporting `torch.flagos.ACLGraph`. The selected
+attention backend factory must declare
+`supports_flagos_aclgraph = True`. A compatible factory must provide
+capture-safe metadata handling and update replay-time inputs in the same
+buffers. The eager `flagos_cann` backend uses host-side length metadata.
+
+
+
+
 #### Running with Empty Install
 
 Empty mode does not choose or install a platform's attention, fused-op, or communication packages. Prepare those packages as part of the vendor runtime stack and select an attention backend that has been verified on the target platform. Until FlagOS covers every required operator, keep the platform vendor backend enabled as the functional fallback:
