@@ -170,6 +170,18 @@ def main():
     local_rank = int(os.environ["LOCAL_RANK"])
     device = torch.device("musa", local_rank)
     torch.musa.set_device(device)
+    from sglang_fl.dispatch.backends.vendor.mthreads.deepep_ht import (
+        _count_received_tokens,
+    )
+
+    # Exercise a hot expert, invalid slots, and a partially filled final row tile.
+    cpu_ids = torch.arange(257 * 8, dtype=torch.int32).reshape(257, 8) % 17
+    cpu_ids[:, :3] = 16
+    cpu_ids[::3, 3:] = -1
+    for local_ids in (cpu_ids, cpu_ids[:0]):
+        expected_counts = torch.bincount(local_ids[local_ids >= 0].long(), minlength=17)
+        actual_counts = _count_received_tokens(local_ids.to(device), 17)
+        torch.testing.assert_close(actual_counts.cpu(), expected_counts, rtol=0, atol=0)
     server = object.__new__(ServerArgs)
     server.device = "musa"
     server.disable_custom_all_reduce = True

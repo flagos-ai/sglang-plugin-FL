@@ -68,6 +68,15 @@ def _unpack(packet, fields):
     )
 
 
+def _count_received_tokens(local_ids, local_experts):
+    # Localization maps every inactive TopK slot to -1. Reserve bucket zero
+    # for those slots and count each valid route, including repeated owners.
+    buckets = local_ids.reshape(-1).to(torch.int64) + 1
+    counts = torch.zeros(local_experts + 1, dtype=torch.int64, device=local_ids.device)
+    counts.scatter_add_(0, buckets, torch.ones_like(buckets))
+    return counts[1:]
+
+
 def _rank_mask(ids, local_experts, first, count):
     ranks = torch.arange(first, first + count, device=ids.device)
     return (ids.div(local_experts, rounding_mode="floor")[..., None] == ranks).any(
@@ -189,8 +198,7 @@ class _TwoNodeTransport:
             # Some FP8 kernels expect column-major scales.
             if index == 2 and activations[1].stride(0) == 1:
                 result_x = result_x[0], result_x[1].T.contiguous().T
-        expert_numbers = torch.arange(local_experts, device=ids.device)
-        tokens = (local_ids[..., None] == expert_numbers).sum((0, 1))
+        tokens = _count_received_tokens(local_ids, local_experts)
         if alignment != 1:
             tokens = (tokens + alignment - 1) // alignment * alignment
         state = _DispatchState(
