@@ -98,6 +98,15 @@ class _TwoNodeTransport:
                 raise
             self.node_return = None
 
+        self.unpack_bf16 = None
+        if os.getenv("SGLANG_FL_MUSA_FLAGCX_FUSED_BF16_UNPACK") == "1":
+            module = "flaggems_sglang.communication.node_dispatch"
+            try:
+                self.unpack_bf16 = import_module(module).unpack_bf16
+            except ModuleNotFoundError as exc:
+                if exc.name != module:
+                    raise
+
         self.rank = dist.get_rank(cpu_group)
         self.intra_rank = self.rank % _RANKS_PER_NODE
         self.node_begin = self.rank - self.intra_rank
@@ -156,19 +165,34 @@ class _TwoNodeTransport:
             send_counts,
             group=self.local_device,
         )
-        received = _unpack(recv, fields)
-        local_ids = received[-2] - self.rank * local_experts
-        valid = (local_ids >= 0) & (local_ids < local_experts)
-        local_ids = torch.where(valid, local_ids, -1).to(ids.dtype)
-        local_weights = torch.where(valid, received[-1], 0)
+        if (
+            self.unpack_bf16 is not None
+            and index == 1
+            and activations[0].dtype == torch.bfloat16
+            and ids.dtype == torch.int32
+            and weights.dtype == torch.float32
+            and activations[0].size(1) > 0
+            and activations[0].size(1) % 2 == 0
+            and 0 < ids.size(1) <= 32
+            and (ids.size(1) & (ids.size(1) - 1)) == 0
+        ):
+            result_x, local_ids, local_weights = self.unpack_bf16(
+                recv, activations[0].size(1), ids.size(1), self.rank, local_experts
+            )
+        else:
+            received = _unpack(recv, fields)
+            local_ids = received[-2] - self.rank * local_experts
+            valid = (local_ids >= 0) & (local_ids < local_experts)
+            local_ids = torch.where(valid, local_ids, -1).to(ids.dtype)
+            local_weights = torch.where(valid, received[-1], 0)
+            result_x = received[:index] if index == 2 else received[0]
+            # Some FP8 kernels expect column-major scales.
+            if index == 2 and activations[1].stride(0) == 1:
+                result_x = result_x[0], result_x[1].T.contiguous().T
         expert_numbers = torch.arange(local_experts, device=ids.device)
         tokens = (local_ids[..., None] == expert_numbers).sum((0, 1))
         if alignment != 1:
             tokens = (tokens + alignment - 1) // alignment * alignment
-        result_x = received[:index] if index == 2 else received[0]
-        # Some FP8 kernels expect column-major scales.
-        if index == 2 and activations[1].stride(0) == 1:
-            result_x = result_x[0], result_x[1].T.contiguous().T
         state = _DispatchState(
             local_rows,
             remote_rows,
