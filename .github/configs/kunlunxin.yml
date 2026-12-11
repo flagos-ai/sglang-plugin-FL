@@ -9,7 +9,7 @@ platform: kunlunxin
 # docker/kunlunxin/README.md). The image sets what every
 # process needs (its containerfile); container_options below holds only what
 # belongs to the CI job.
-ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:aefd2455973b7b8b1a5c662107fc31d5e3b6020229ccc39097ae4cacd4bfaeda
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl@sha256:887d5638dbaa14d2710735e5aa4720f1dd1460222733752a7d31f81fffe84bfd
 
 # Runner labels for this hardware
 runner_labels:
