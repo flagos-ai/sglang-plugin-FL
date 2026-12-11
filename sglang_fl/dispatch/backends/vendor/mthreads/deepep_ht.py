@@ -14,6 +14,7 @@
 
 """Two-node MUSA DeepEP Normal dispatcher using a FlagCX peer exchange."""
 
+from importlib import import_module
 import logging
 import os
 import socket
@@ -82,11 +83,20 @@ class _DispatchState:
     packed_rows: torch.Tensor
     send_counts: list
     recv_counts: list
+    inverse_rows: torch.Tensor | None = None
 
 
 class _TwoNodeTransport:
     def __init__(self, cpu_group, bitcode, device, capacity, device_backend):
         from flaggems_sglang.communication.flagcx import PairedExchange
+
+        module = "flaggems_sglang.communication.node_return"
+        try:
+            self.node_return = import_module(module)
+        except ModuleNotFoundError as exc:
+            if exc.name != module:
+                raise
+            self.node_return = None
 
         self.rank = dist.get_rank(cpu_group)
         self.intra_rank = self.rank % _RANKS_PER_NODE
@@ -128,12 +138,13 @@ class _TwoNodeTransport:
         masks = _rank_mask(
             combined_ids, local_experts, self.node_begin, _RANKS_PER_NODE
         )
-        # Pack by destination rank, preserving the incoming row order in each
-        # segment. The inverse exchange can then reuse the exact same splits.
-        _, source_rows = masks.T.contiguous().nonzero(as_tuple=True)
-        # MUSA index_add_ requires a contiguous index for the ordered fold.
-        source_rows = source_rows.contiguous()
-        send_counts = masks.sum(dim=0, dtype=torch.int64).tolist()
+        inverse_rows = None
+        if self.node_return is not None and self.node_return.supports_node_return(masks):
+            send_counts, source_rows, inverse_rows = self.node_return.plan_node_return(masks)
+        else:
+            _, source_rows = masks.T.contiguous().nonzero(as_tuple=True)
+            source_rows = source_rows.contiguous()
+            send_counts = masks.sum(dim=0, dtype=torch.int64).tolist()
         counts = [None] * _RANKS_PER_NODE
         dist.all_gather_object(counts, send_counts, group=self.local_cpu)
         recv_counts = [count[self.intra_rank] for count in counts]
@@ -165,6 +176,7 @@ class _TwoNodeTransport:
             source_rows,
             send_counts,
             recv_counts,
+            inverse_rows,
         )
         return result_x, local_ids, local_weights, tokens.tolist(), state
 
@@ -177,21 +189,24 @@ class _TwoNodeTransport:
             state.recv_counts,
             group=self.local_device,
         )
-        subtotal = torch.zeros(
-            (state.local_rows + state.imported_rows, x.size(1)),
-            dtype=torch.float32,
-            device=x.device,
-        )
-        first = 0
-        for count in state.send_counts:
-            end = first + count
-            if count:
-                # Each expert rank contributes at most once to a source row.
-                # Separate iterations preserve the physical expert rank order.
-                subtotal.index_add_(
-                    0, state.packed_rows[first:end], returned[first:end].float()
-                )
-            first = end
+        if state.inverse_rows is not None and returned.dtype == torch.bfloat16:
+            subtotal = self.node_return.fold_node_return(returned, state.inverse_rows)
+        else:
+            subtotal = torch.zeros(
+                (state.local_rows + state.imported_rows, x.size(1)),
+                dtype=torch.float32,
+                device=x.device,
+            )
+            first = 0
+            for count in state.send_counts:
+                end = first + count
+                if count:
+                    # Each expert rank contributes at most once to a source row.
+                    # Separate iterations preserve the physical expert rank order.
+                    subtotal.index_add_(
+                        0, state.packed_rows[first:end], returned[first:end].float()
+                    )
+                first = end
         local = subtotal[: state.local_rows]
         peer = subtotal.new_empty((state.remote_rows.numel(), x.size(1)))
         self.exchange.exchange(subtotal[state.local_rows :].contiguous(), peer)
