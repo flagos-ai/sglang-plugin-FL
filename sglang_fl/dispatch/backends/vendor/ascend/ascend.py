@@ -42,6 +42,8 @@ class AscendBackend(Backend):
 
     def is_available(self) -> bool:
         """Check if Ascend hardware and libraries are available."""
+        if torch._C._get_privateuse1_backend_name() == "flagos":
+            return False
         if AscendBackend._available is None:
             try:
                 if torch.npu.is_available() and torch.npu.device_count() > 0:

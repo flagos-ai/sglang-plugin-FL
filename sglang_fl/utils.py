@@ -27,7 +27,13 @@ process-wide singleton returned by ``get_device_info()``.
 from __future__ import annotations
 
 from functools import lru_cache
+import importlib
+import os
+import sys
+from types import SimpleNamespace
 from typing import Optional
+
+import torch
 
 _SUPPORTED_VENDORS: frozenset[str] = frozenset({
     "nvidia", "ascend", "metax", "mthreads",
@@ -36,8 +42,37 @@ _SUPPORTED_VENDORS: frozenset[str] = frozenset({
 })
 
 
+def _ascend_flagos_requested() -> bool:
+    return os.environ.get("SGLANG_FL_ASCEND_RUNTIME", "").lower() == "flagos"
+
+
+def _get_ascend_flagos_module():
+    torch_fl = sys.modules.get("torch_fl")
+    if _ascend_flagos_requested() and torch_fl is None:
+        torch_fl = importlib.import_module("torch_fl")
+    if (
+        torch_fl is not None
+        and torch_fl._build_accelerator() == "ascend"
+        and torch._C._get_privateuse1_backend_name() == "flagos"
+    ):
+        return torch.get_device_module("flagos")
+    if _ascend_flagos_requested():
+        raise RuntimeError("SGLANG_FL_ASCEND_RUNTIME=flagos requires Ascend Torch-FL")
+    return None
+
+
 class DeviceInfo:
     def __init__(self) -> None:
+        self._flagos = _get_ascend_flagos_module()
+        if self._flagos is not None:
+            self.device = SimpleNamespace(
+                vendor_name="ascend",
+                name="flagos",
+                dispatch_key="PrivateUse1",
+                device_count=self._flagos.device_count(),
+            )
+            return
+
         try:
             # FlagGems<=5.0.2
             from flag_gems.runtime.backend.device import DeviceDetector
@@ -75,16 +110,24 @@ class DeviceInfo:
     def device_count(self) -> int:
         return self.device.device_count
 
+    @property
+    def is_ascend_flagos(self) -> bool:
+        return self._flagos is not None
+
     # ── Torch bindings (via flag_gems backend) ───────────────────────────
 
     @property
     def torch_device_fn(self):
+        if self._flagos is not None:
+            return self._flagos
         from flag_gems.runtime import backend
 
         return backend.gen_torch_device_object()
 
     @property
     def torch_backend_device(self):
+        if self._flagos is not None:
+            return self._flagos
         from flag_gems.runtime import backend
 
         return backend.get_torch_backend_device_fn()
@@ -102,6 +145,8 @@ def get_device_info() -> Optional[DeviceInfo]:
     try:
         return DeviceInfo()
     except Exception as e:
+        if _ascend_flagos_requested():
+            raise
         # Preserve diagnostic detail: caller-side skip logs won't have access
         # to the underlying exception, so surface it once from here.
         import logging
