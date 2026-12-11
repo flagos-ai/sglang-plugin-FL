@@ -1,0 +1,148 @@
+name: Ascend Torch-FL Tests
+
+on:
+  workflow_call:
+
+jobs:
+  wheel:
+    name: Fetch Torch-FL main wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source_sha: ${{ steps.fetch.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Download and verify the Ascend build
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/ascend/fetch_torch_fl_main_wheel.py
+      - name: Fetch CPU torchvision for SGLang imports
+        run: |
+          python3 -m pip download --no-deps --only-binary=:all: \
+            --platform manylinux_2_28_aarch64 --python-version 3.11 --abi cp311 \
+            --implementation cp --index-url https://download.pytorch.org/whl/cpu \
+            --dest "$RUNNER_TEMP/torch-fl-main" 'torchvision==0.25.0+cpu'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ascend-torch-fl-main-wheels
+          path: ${{ runner.temp }}/torch-fl-main/*.whl
+          compression-level: 0
+          if-no-files-found: error
+
+  dependencies:
+    name: Prepare matching CPU and Ascend wheels
+    needs: wheel
+    uses: flagos-ai/Torch-FL/.github/workflows/prepare-cpu-torch.yml@25113314c094676920e104ea022e304c60c16a86
+    with:
+      checkout_repository: flagos-ai/Torch-FL
+      checkout_ref: ${{ needs.wheel.outputs.source_sha }}
+
+  test:
+    name: Ascend Native Host
+    needs: [wheel, dependencies]
+    runs-on: [self-hosted, Linux, ARM64, flagcicd-910c]
+    timeout-minutes: 45
+    container:
+      # The Torch-FL main Ascend lane builds for CANN 9.0 and Python 3.11.
+      image: harbor.baai.ac.cn/flagos-dev/torch-fl@sha256:cae0a29a76ff926604981e8d00ed00f6e44edac8e0d449d8ab25328d5a3c3abb
+      volumes:
+        - /usr/local/Ascend/driver:/usr/local/Ascend/driver:ro
+      options: >-
+        --init --user root
+        --device=/dev/davinci0 --device=/dev/davinci_manager
+        --device=/dev/devmm_svm --device=/dev/hisi_hdc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: flagos-ai/Torch-FL
+          ref: ${{ needs.wheel.outputs.source_sha }}
+          path: .ci/torch-fl
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: sgl-project/sglang
+          # Includes the full decode graph backend interface.
+          ref: c8a0c0108df456f439a3d8ef824c097a2328fd1d
+          path: .ci/sglang
+          persist-credentials: false
+      - name: Receive the verified Ascend wheelhouse
+        env:
+          TORCH_FL_ARTIFACT_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.dependencies.outputs.artifact_id }}
+          ARTIFACT_NAME: ${{ needs.dependencies.outputs.artifact_name }}
+          ARTIFACT_DIGEST: ${{ needs.dependencies.outputs.artifact_digest }}
+        run: |
+          mkdir "$RUNNER_TEMP/ascend-wheelhouse"
+          python3.11 -I .ci/torch-fl/.github/scripts/receive_cpu_torch.py \
+            --directory "$RUNNER_TEMP/ascend-wheelhouse" --repository "$GITHUB_REPOSITORY" \
+            --artifact-id "$ARTIFACT_ID" --run-id "$GITHUB_RUN_ID" \
+            --name "$ARTIFACT_NAME" --sha256 "$ARTIFACT_DIGEST"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ascend-torch-fl-main-wheels
+          path: ${{ runner.temp }}/torch-fl-main
+      - name: Prepare the CPU PyTorch environment
+        working-directory: .ci/torch-fl
+        env:
+          CI_STAGE: integration
+          FLAGOS_ACCELERATOR: ascend
+          TORCH_FL_VENV_ROOT: ${{ runner.temp }}/torch-fl-venv
+          TORCH_FL_CPU_TORCH_WHEELHOUSE: ${{ runner.temp }}/ascend-wheelhouse
+        run: bash .github/scripts/set_env.sh --platform ascend
+      - name: Install the compiled Torch-FL wheel
+        run: python -m pip install --no-index --no-deps "$RUNNER_TEMP"/torch-fl-main/torch_fl-*.whl
+      - name: Install SGLang Empty and the plugin
+        env:
+          SGLANG_BUILD_RUST_EXTS: none
+        run: |
+          REPO_ROOT="$PWD/.ci/torch-fl"
+          source "$REPO_ROOT/.github/scripts/lib/proxy_route.sh"
+          source "$REPO_ROOT/.github/scripts/lib/set_env_common.sh"
+          python -m pip install --no-index --no-deps "$RUNNER_TEMP"/torch-fl-main/torchvision-*.whl
+          cp .ci/sglang/python/pyproject_other.toml .ci/sglang/python/pyproject.toml
+          printf 'torch==2.10.0+cpu\nnumpy<2\n' > "$RUNNER_TEMP/ascend-constraints.txt"
+          PIP_RETRY_NO_CACHE=0 pip_retry -c "$RUNNER_TEMP/ascend-constraints.txt" \
+            './.ci/sglang/python[srt_empty]' 'compressed-tensors==0.16.0' .
+      - name: Verify the installed Torch-FL backend
+        env:
+          SGLANG_PLATFORM: sglang_fl
+          SGLANG_FL_ASCEND_RUNTIME: flagos
+          FLAGOS_DISABLE_CPU_FALLBACK: "1"
+        run: |
+          python - <<'PY'
+          import importlib.util
+
+          import torch
+
+          assert torch.__version__ == "2.10.0+cpu", torch.__version__
+          assert importlib.util.find_spec("torch_npu") is None
+          import torch_fl
+
+          from sglang.srt.platforms import current_platform
+          from sglang.srt.platforms.interface import SRTPlatform
+
+          assert torch_fl._build_accelerator() == "ascend"
+          assert not torch.ops.flagos.cpu_fallback_allowed()
+          assert current_platform.device_type == "flagos"
+          assert hasattr(SRTPlatform, "get_full_graph_backend_cls")
+          assert callable(torch.flagos.ACLGraph)
+          x = torch.tensor([1.0, 2.0]).to(current_platform.get_device(0))
+          result = x + 1
+          assert result.device.type == "flagos"
+          torch.testing.assert_close(result.cpu(), torch.tensor([2.0, 3.0]))
+          print("Verified Ascend FlagOS addition with CPU PyTorch and CPU fallback disabled")
+          PY
+      - name: Run Ascend plugin unit tests
+        env:
+          # An empty allowlist keeps platform auto-discovery out of the mock-based tests.
+          SGLANG_PLUGINS: ","
+        run: python -m pytest -q tests/unit_tests/platform/test_ascend_flagos*.py

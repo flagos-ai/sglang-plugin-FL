@@ -16,6 +16,8 @@
 # Ascend CANN is Huawei's official toolkit name
 CANN = "CANN"
 cann = "cann"
+# Ascend ACL tensor format used by ACL_FORMAT_ND.
+ND = "ND"
 # SGLang env var uses "INBALANCE" (upstream spelling)
 INBALANCE = "INBALANCE"
 lod = "lod"

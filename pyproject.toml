@@ -37,6 +37,7 @@ include = ["sglang_fl*"]
 
 [tool.setuptools.package-data]
 "sglang_fl.dispatch.config" = ["*.yaml"]
+"sglang_fl.dispatch.backends.vendor.ascend" = ["*.cc"]
 
 [tool.ruff]
 # Folders excluded from lint + format. These hold pre-existing issues that are

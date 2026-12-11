@@ -757,11 +757,26 @@ def load_plugin():
 
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
+    from sglang_fl.utils import get_device_info
+
+    # Initialize Torch-FL before querying FlagGems or loading vendor operators.
+    info = get_device_info()
+    ascend_flagos = bool(info and getattr(info, "is_ascend_flagos", False))
+
     # 0. Build unified config (YAML + env vars)
     config = _build_config()
+    if ascend_flagos:
+        config["deny_vendors"] = (config.get("deny_vendors") or set()) | {"ascend"}
 
-    # 1. FlagGems ATen ops
-    _setup_flaggems(config)
+        from sglang_fl.dispatch.backends.vendor.ascend.flagos_attention import (
+            register_flagos_cann,
+        )
+
+        register_flagos_cann()
+
+    # 1. Torch-FL owns ATen routing for the registered FlagOS backend.
+    if not ascend_flagos:
+        _setup_flaggems(config)
 
     # 2. Initialize dispatch system (OpManager + backends + policy)
     _init_dispatch(config)
@@ -792,8 +807,9 @@ def load_plugin():
     # 4. Communicator hooks (CommunicatorFL with FlagCX/torch.distributed)
     _setup_communicator_hooks()
 
-    # 5. Vendor-specific patches — final overlay on top of all sglang_fl layers
-    _apply_vendor_patches()
+    # 5. The vendor patches target the vendor PyTorch device module.
+    if not ascend_flagos:
+        _apply_vendor_patches()
 
     # 6. FlagCX PD-disaggregation transfer backend. the FlagCX connector itself is
     #    imported lazily, when the user actually selects this backend.
@@ -812,13 +828,15 @@ def load_plugin():
     # 7. Summary banner — confirm plugin is active (rank 0 only)
     if _is_rank0():
         use_fg = _parse_bool(os.environ.get("USE_FLAGGEMS", "1"), default=True)
-        aten_status = "OFF" if not use_fg else "ON"
+        aten_status = "Torch-FL" if ascend_flagos else ("ON" if use_fg else "OFF")
         oot_status = f"prefer={config['prefer']}" if oot_enabled else "OFF"
         # Reflects env-var configuration only; vendor-specific defaults (e.g. hccl
         # on Ascend) are not shown here — see PlatformFL init log for the full result.
         dist_backend = os.environ.get("SGLANG_FL_DIST_BACKEND", "").strip() or (
             "flagcx" if os.environ.get("FLAGCX_PATH", "").strip() else "nccl"
         )
+        if ascend_flagos:
+            dist_backend = "flagos"
         banner = (
             "\n"
             "+" + "=" * 58 + "+\n"

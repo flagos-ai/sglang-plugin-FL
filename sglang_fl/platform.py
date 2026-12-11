@@ -111,6 +111,8 @@ class PlatformFL(SRTPlatform):
 
     def _resolve_dist_backend(self) -> str:
         """Determine distributed backend from env or hardware detection."""
+        if self.is_ascend_flagos:
+            return "flagos"
         # Explicit override
         env_backend = os.environ.get("SGLANG_FL_DIST_BACKEND", "").strip()
         if env_backend:
@@ -128,6 +130,10 @@ class PlatformFL(SRTPlatform):
     # ------------------------------------------------------------------
     # Platform identity overrides
     # ------------------------------------------------------------------
+
+    @property
+    def is_ascend_flagos(self) -> bool:
+        return self._vendor_name == "ascend" and self._device_type == "flagos"
 
     def is_cuda(self) -> bool:
         """True only for devices that can run NVIDIA CUDA kernels (sgl_kernel, flashinfer)."""
@@ -152,7 +158,7 @@ class PlatformFL(SRTPlatform):
         On txda and other non-CUDA platforms, triton's inductor backend
         has no active driver, so we return "eager" to disable torch.compile.
         """
-        if self._device_type == "txda":
+        if self._device_type in ("txda", "flagos"):
             return "eager"
         return "inductor"
 
@@ -229,6 +235,8 @@ class PlatformFL(SRTPlatform):
 
         Falls back to "torch_native" (PyTorch SDPA) for vendors not in the map.
         """
+        if self.is_ascend_flagos:
+            return "torch_native"
         return _ATTN_BACKEND_MAP.get(self._vendor_name, "torch_native")
 
     def get_graph_runner_cls(self) -> type:
@@ -244,6 +252,13 @@ class PlatformFL(SRTPlatform):
         return CudaGraphRunner
 
     def get_mha_kv_pool_cls(self) -> type:
+
+        if self.is_ascend_flagos:
+            from sglang_fl.dispatch.backends.vendor.ascend.flagos_kv_pool import (
+                FlagOSMHATokenToKVPool,
+            )
+
+            return FlagOSMHATokenToKVPool
         if self._device_type == "npu":
             from sglang.srt.hardware_backend.npu.memory_pool_npu import (
                 NPUMHATokenToKVPool,
@@ -364,6 +379,19 @@ class PlatformFL(SRTPlatform):
         NVIDIA is skipped — sglang's own defaulting handles it. For other vendors,
         if the user didn't pick an attention backend, fill from _ATTN_BACKEND_MAP.
         """
+        if self.is_ascend_flagos:
+            server_args.device = "flagos"
+            server_args.disable_custom_all_reduce = True
+            server_args.disable_cuda_graph = (
+                server_args.disable_cuda_graph or not self.support_cuda_graph()
+            )
+            if server_args.attention_backend == "ascend":
+                raise ValueError("Use a FlagOS-compatible attention backend with Ascend Torch-FL")
+            if not server_args.attention_backend:
+                server_args.attention_backend = self.get_default_attention_backend()
+            if not server_args.sampling_backend:
+                server_args.sampling_backend = "pytorch"
+            return
         if self._vendor_name == "kunlunxin":
             server_args.mm_attention_backend = "sdpa"
             server_args.disable_cuda_graph = False
