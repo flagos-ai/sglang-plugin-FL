@@ -344,6 +344,7 @@ SGLANG_FL_* 环境变量 > YAML 配置 (SGLANG_FL_CONFIG) > 平台自动检测 Y
 | `SGLANG_FL_OOT_BLACKLIST` | — | 跳过列表（逗号分隔的类名） |
 | `SGLANG_FL_OOT_WHITELIST` | — | 白名单：仅列出的算子走 OOT dispatch（与 BLACKLIST 互斥） |
 | `SGLANG_FL_STRICT` | `0` | `1` = 禁用回退（首选后端不可用时报错） |
+| `SGLANG_FL_REQUIRE_NATIVE_ENQUEUES` | `0` | 启动时启用 Torch-FL Native Host 下发限制。需要 CPU 版 PyTorch 和提供该接口的 Native Host wheel。 设置 `SGLANG_PLATFORM=sglang_fl`，让平台初始化错误终止启动。 |
 | `SGLANG_FL_DENY_VENDORS` | — | 禁用指定厂商（逗号分隔，如 `cuda,ascend`） |
 | `SGLANG_FL_ALLOW_VENDORS` | — | 仅允许列出的厂商（逗号分隔） |
 | `SGLANG_FL_DISPATCH_LOG` | — | Dispatch 日志文件路径（记录哪些算子被拦截） |

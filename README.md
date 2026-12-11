@@ -330,6 +330,7 @@ SGLANG_FL_* env vars > YAML config (SGLANG_FL_CONFIG) > Platform auto-detect YAM
 | `SGLANG_FL_OOT_BLACKLIST` | — | Skip listed ops from OOT dispatch (comma-separated class names) |
 | `SGLANG_FL_OOT_WHITELIST` | — | Only dispatch listed ops (mutually exclusive with BLACKLIST) |
 | `SGLANG_FL_STRICT` | `0` | `1` = disable fallback (error if preferred backend unavailable) |
+| `SGLANG_FL_REQUIRE_NATIVE_ENQUEUES` | `0` | Enable the Torch-FL Native Host launcher policy at startup. Requires CPU-only PyTorch and a Native Host wheel with the policy API. Set `SGLANG_PLATFORM=sglang_fl` to propagate platform activation errors. |
 | `SGLANG_FL_DENY_VENDORS` | — | Deny specific vendors (comma-separated, e.g. `cuda,ascend`) |
 | `SGLANG_FL_ALLOW_VENDORS` | — | Allow only listed vendors (comma-separated) |
 | `SGLANG_FL_DISPATCH_LOG` | — | Path to dispatch log file (records which ops are intercepted) |
