@@ -290,6 +290,8 @@ def install_flagcx_deepep_ht():
 
     class FlagCXNormal(normal_type):
         _flagcx_state = None
+        _ordered_plan = None
+        _ordered_layer = None
 
         def _dispatch_core(self, x, topk_ids, topk_weights, previous_event):
             global _backend
@@ -320,20 +322,41 @@ def install_flagcx_deepep_ht():
                     == torch.musa.current_stream(a.device).musa_stream
                 )
             )
+            plan = None
+            wire_x, wire_ids, wire_weights = x, topk_ids, topk_weights
             remote_rows = None
             tokens_per_rank = None
             if local_ok:
                 if previous_event is not None:
                     previous_event.current_stream_wait()
                 affinity = _rank_mask(topk_ids, self.num_local_experts, 0, _WORLD)
+                wire_affinity = affinity
+                if self._ordered_layer is not None:
+                    from flaggems_sglang.communication.ordered_routes import plan_ordered_routes
+                    from sglang.srt.eplb.expert_location import get_global_expert_location_metadata
+
+                    from sglang.srt.eplb.expert_location_dispatch import ExpertLocationDispatchInfo
+
+                    if ExpertLocationDispatchInfo.init_new(self._ordered_layer) is None:
+                        raise RuntimeError("Ordered HT expects physical IDs from the placement-aware router")
+                    metadata = get_global_expert_location_metadata()
+                    if metadata is None or metadata.num_physical_experts != self.num_experts:
+                        raise RuntimeError("Ordered EPLB requires the active layer's physical expert placement")
+                    plan = plan_ordered_routes(
+                        topk_ids, topk_weights, metadata.physical_to_logical_map[self._ordered_layer],
+                        metadata.num_logical_experts, _RANKS_PER_NODE,
+                    )
+                    wire_ids, wire_weights = plan.physical_ids, plan.weights
+                    wire_affinity = _rank_mask(wire_ids, self.num_local_experts, 0, _WORLD)
                 peer_node = (1 - rank // _RANKS_PER_NODE) * _RANKS_PER_NODE
                 # The FlagGems MUSA any kernel can misread the strided node slice.
-                peer_mask = affinity[
+                peer_mask = wire_affinity[
                     :, peer_node : peer_node + _RANKS_PER_NODE
                 ].contiguous()
                 remote_rows = peer_mask.any(dim=1).nonzero().flatten()
                 tokens_per_rank = affinity.sum(0, dtype=torch.int32)
-            shape = (self.hidden_size, self.router_topk, str(a.dtype), cap)
+                local_ok = remote_rows.numel() <= cap
+            shape = (self.hidden_size, self.router_topk, str(a.dtype), cap, self._ordered_layer)
             layout = [None] * _WORLD
             dist.all_gather_object(
                 layout,
@@ -346,6 +369,8 @@ def install_flagcx_deepep_ht():
                 group=cpu,
             )
             if not all(item[0] and item[1] == shape for item in layout):
+                if any(item[1][-1] is not None for item in layout):
+                    raise RuntimeError("Ordered EPLB HT exceeds its registered window or has inconsistent rank contracts")
                 return super()._dispatch_core(x, topk_ids, topk_weights, previous_event)
             if _backend is None:
                 hosts = [r[3] for r in layout]
@@ -370,15 +395,25 @@ def install_flagcx_deepep_ht():
                     else 1
                 )
             )
+            if plan is not None:
+                if isinstance(x, tuple):
+                    values, scales = x
+                    moved = scales.index_select(0, plan.source_rows)
+                    if scales.stride(0) == 1:
+                        moved = moved.T.contiguous().T
+                    wire_x = (values.index_select(0, plan.source_rows), moved)
+                else:
+                    wire_x = x.index_select(0, plan.source_rows)
             out, ids, weights, counts, self._flagcx_state = _backend.dispatch(
-                x,
-                topk_ids,
-                topk_weights,
+                wire_x,
+                wire_ids,
+                wire_weights,
                 self.num_local_experts,
                 remote_rows,
                 layout[rank ^ _RANKS_PER_NODE][2],
                 align,
             )
+            self._ordered_plan = plan
             flat_ids = topk_ids.reshape(-1).to(torch.int64)
             valid = (flat_ids >= 0) & (flat_ids < self.num_experts)
             ids_with_sink = torch.where(valid, flat_ids + 1, 0)
@@ -408,6 +443,11 @@ def install_flagcx_deepep_ht():
             if state is None:
                 return super()._combine_core(x, previous_event)
             out = _backend.combine(x, state)
+            if self._ordered_plan is not None:
+                from flaggems_sglang.communication.ordered_routes import fold_ordered_routes
+
+                out = fold_ordered_routes(out, self._ordered_plan)
+                self._ordered_plan = None
             self._flagcx_state = None
             return out, _CompleteOnCurrentStream()
 
@@ -420,6 +460,30 @@ def install_flagcx_deepep_ht():
             _backend.close()
             _backend = None
         return native_destroy()
+
+    if os.environ.get("SGLANG_FL_MUSA_DEEPEP_ORDERED_EPLB") == "1":
+        from sglang.srt.layers.moe.fused_moe_triton import layer as moe_layer
+        create_dispatcher = moe_layer.create_moe_dispatcher
+
+        @wraps(create_dispatcher)
+        def create_ordered_dispatcher(moe_runner_config, *args, **kwargs):
+            dispatcher = create_dispatcher(moe_runner_config, *args, **kwargs)
+            for inner in getattr(dispatcher, "_inners", (dispatcher,)):
+                normal = getattr(inner, "_normal_dispatcher", None)
+                if not isinstance(normal, FlagCXNormal):
+                    continue
+                # This path reassembles the weighted BF16 expert outputs. A
+                # scaling factor applied after an owner's local fold cannot be
+                # distributed across a split group without changing rounding.
+                if (moe_runner_config.params_dtype != torch.bfloat16
+                        or moe_runner_config.routed_scaling_factor not in (None, 1)
+                        or moe_runner_config.num_fused_shared_experts
+                        or moe_runner_config.no_combine):
+                    raise ValueError("Unsupported expert output contract for ordered EPLB HT")
+                normal._ordered_layer = moe_runner_config.layer_id
+            return dispatcher
+
+        moe_layer.create_moe_dispatcher = create_ordered_dispatcher
 
     mod._DeepEPDispatcherImplNormal = FlagCXNormal
     parallel_state.destroy_model_parallel = destroy_model_parallel
