@@ -791,9 +791,11 @@ def load_plugin():
 
     cache_launchers = None
     if _glm52_profile_enabled():
+        from sglang_fl.dispatch.bridge.glm52_attention import register_attention_routes
         from sglang_fl.dispatch.bridge.glm52_cache import register_cache_routes
 
         cache_launchers = register_cache_routes()
+        register_attention_routes()
 
     # 1. FlagGems ATen ops
     _setup_flaggems(config)
@@ -810,6 +812,9 @@ def load_plugin():
     oot_enabled = _parse_bool(
         os.environ.get("SGLANG_FL_OOT_ENABLED", "1"), default=True
     )
+    from sglang_fl.glm52_custom_batch import register as register_glm52_custom_batch
+
+    register_glm52_custom_batch()
     if oot_enabled:
         HookRegistry.register(
             "sglang.srt.layers.utils.multi_platform.MultiPlatformOp.dispatch_forward",
