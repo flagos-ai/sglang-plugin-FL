@@ -793,9 +793,11 @@ def load_plugin():
     if _glm52_profile_enabled():
         from sglang_fl.dispatch.bridge.glm52_attention import register_attention_routes
         from sglang_fl.dispatch.bridge.glm52_cache import register_cache_routes
+        from sglang_fl.dispatch.bridge.glm52_moe import register_moe_routes
 
         cache_launchers = register_cache_routes()
         register_attention_routes()
+        register_moe_routes()
 
     # 1. FlagGems ATen ops
     _setup_flaggems(config)
