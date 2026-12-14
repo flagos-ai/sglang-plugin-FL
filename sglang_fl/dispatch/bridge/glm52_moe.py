@@ -9,6 +9,7 @@ import os
 import torch
 
 from .glm52_cache import _same_musa
+from .glm52_grouped_gemm import masked_grouped_gemm, prefill_grouped_gemm
 
 
 _FP8 = torch.float8_e4m3fn
@@ -183,6 +184,16 @@ def fused_gate(
 
 
 MOE_ROUTES = {
+    "prefill_grouped_gemm": (
+        "sglang.srt.layers.deep_gemm_wrapper.grouped_gemm_nt_f8f8bf16_contig",
+        prefill_grouped_gemm,
+        "glm52_grouped_gemm",
+    ),
+    "masked_grouped_gemm": (
+        "sglang.srt.layers.deep_gemm_wrapper.grouped_gemm_nt_f8f8bf16_masked",
+        masked_grouped_gemm,
+        "glm52_grouped_gemm",
+    ),
     "ep_scatter": ("sglang.srt.layers.moe.ep_moe.kernels.ep_scatter", ep_scatter, "glm52_moe_local"),
     "ep_gather": ("sglang.srt.layers.moe.ep_moe.kernels.ep_gather", ep_gather, "glm52_moe_local"),
     "prefill_group_quant": (
