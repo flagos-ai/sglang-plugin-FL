@@ -838,6 +838,15 @@ def load_plugin():
         _setup_communicator_hooks()
         _apply_vendor_patches()
 
+    if _parse_bool(os.environ.get("SGLANG_FL_GLM52_FLAGCX_ALLGATHER", "0")):
+        if not (preserve_native_runtime and _glm52_profile_enabled()):
+            raise ValueError("GLM-5.2 FlagCX AllGather requires the native MUSA profile")
+        from sglang_fl.distributed.flagcx_glm52_tp import register_hooks as register_tp
+        from sglang_fl.distributed.flagcx_pp_single_group import register_hooks as register_pp
+
+        register_pp()
+        register_tp()
+
     # 6. FlagCX PD-disaggregation transfer backend. the FlagCX connector itself is
     #    imported lazily, when the user actually selects this backend.
     disagg_flagcx = not preserve_native_runtime and _parse_bool(
@@ -863,6 +872,8 @@ def load_plugin():
             os.environ.get("SGLANG_FL_DIST_BACKEND", "").strip()
             or ("flagcx" if os.environ.get("FLAGCX_PATH", "").strip() else "nccl")
         )
+        if _parse_bool(os.environ.get("SGLANG_FL_GLM52_FLAGCX_ALLGATHER", "0")):
+            dist_backend = "FlagCX (PP0 TP collectives and single-device PP ranks 0 and 8)"
         banner = (
             "\n"
             "+" + "=" * 58 + "+\n"
