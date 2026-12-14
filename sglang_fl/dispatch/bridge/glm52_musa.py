@@ -3,6 +3,8 @@
 
 """Opt-in ATen and RMSNorm adapters for standalone GLM-5.2 on MUSA."""
 
+import os
+
 import torch
 
 from sglang_fl.dispatch.bridge.rms_norm import rms_norm_bridge
@@ -31,6 +33,14 @@ def register_aten_adapters(device_info, whitelist):
     library = torch.library.Library("aten", "IMPL", device_info.dispatch_key)
     library.impl("min", min_all)
     library.impl("native_layer_norm", native_layer_norm)
+    trials = os.environ.get("SGLANG_FL_GLM52_ATEN_SCENARIOS", "")
+    if trials:
+        from .glm52_scenarios import register_scenarios
+
+        register_scenarios(library, trials.split(","))
+    from sglang_fl.glm52_prefill_batch import register_bmm
+
+    whitelist = register_bmm(library, whitelist)
     _aten_library = library
     return [op for op in whitelist if op not in {"min", "layer_norm"}]
 
