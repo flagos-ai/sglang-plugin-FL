@@ -789,11 +789,22 @@ def load_plugin():
     ):
         raise ValueError("The GLM-5.2 MUSA profile requires native runtime and an ATen whitelist")
 
+    cache_launchers = None
+    if _glm52_profile_enabled():
+        from sglang_fl.dispatch.bridge.glm52_cache import register_cache_routes
+
+        cache_launchers = register_cache_routes()
+
     # 1. FlagGems ATen ops
     _setup_flaggems(config)
 
     # 2. Initialize dispatch system (OpManager + backends + policy)
     _init_dispatch(config)
+
+    if cache_launchers:
+        from sglang_fl.dispatch.bridge.glm52_cache_launchers import install_cache_launchers
+
+        install_cache_launchers(cache_launchers)
 
     # 3. Install dispatch AROUND hook (bridge layer → dispatch.call_op)
     oot_enabled = _parse_bool(
