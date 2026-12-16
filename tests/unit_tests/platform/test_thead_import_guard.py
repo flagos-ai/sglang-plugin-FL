@@ -148,9 +148,10 @@ def test_vendor_without_early_module_is_skipped(monkeypatch):
 
 
 @pytest.mark.parametrize("vendor", ["nvidia", "no_such_vendor"])
-def test_vendor_without_vendor_package_is_skipped(monkeypatch, vendor):
-    # Real import machinery: find_spec raises ModuleNotFoundError (not None) when
-    # vendor/<vendor>/ itself is missing, which is the case for nvidia (vendor/cuda/).
+def test_vendor_without_early_patch_is_skipped(monkeypatch, vendor):
+    # Real import machinery: find_spec returns None when vendor/<vendor>/early.py
+    # is absent (nvidia) and raises ModuleNotFoundError when vendor/<vendor>/
+    # itself is missing (no_such_vendor).
     import sglang_fl
 
     called = []
@@ -166,7 +167,7 @@ def test_vendor_without_vendor_package_is_skipped(monkeypatch, vendor):
     assert called == []
 
 
-# nvidia has no vendor/ package; ascend has one but no early.py.
+# Vendors with a vendor/ package but no early.py must still activate cleanly.
 @pytest.mark.parametrize("vendor", ["nvidia", "ascend"])
 def test_activate_platform_succeeds_without_vendor_early_module(monkeypatch, vendor):
     import sglang_fl
