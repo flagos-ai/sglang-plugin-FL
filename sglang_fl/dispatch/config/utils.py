@@ -40,7 +40,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 import yaml
-from packaging.version import InvalidVersion, Version
 
 # Directory containing config files (config/)
 _CONFIG_DIR = Path(__file__).parent
@@ -196,18 +195,9 @@ def get_flagos_blacklist(config: Optional[dict] = None) -> Optional[list[str]]:
     return None
 
 
-def get_flagos_runtime_blacklist(
-    vendor: Optional[str], flaggems_version: Optional[str]
-) -> list[str]:
-    """Load the bundled blacklist for a FlagGems runtime with known failures."""
-    if vendor != "ascend" or not flaggems_version:
-        return []
-    # These failures affect the 5.4 line; the fixes shipped on the 5.5 line.
-    try:
-        release = Version(flaggems_version)
-    except InvalidVersion:
-        return []
-    if (release.major, release.minor) != (5, 4):
+def get_flagos_runtime_blacklist(vendor: Optional[str]) -> list[str]:
+    """Load the bundled exclusions for the active platform runtime."""
+    if vendor != "ascend":
         return []
 
     from sglang_fl.dispatch.backends.vendor.ascend.runtime import uses_flagtree_cann921
