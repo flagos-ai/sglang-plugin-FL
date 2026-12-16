@@ -1,0 +1,77 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+name: Pick dev/0.5.18 into release/v0.4.0
+
+on:
+  push:
+    branches: [dev/0.5.18]
+  pull_request:
+    branches: [dev/0.5.18]
+    paths:
+      - .github/workflows/pick-release.yml
+      - .github/scripts/pick-release.sh
+      - .github/scripts/tests/test-pick-release.sh
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/tests/test-pick-release.sh
+
+  pick:
+    needs: test
+    if: github.event_name == 'push' && github.repository == 'flagos-ai/sglang-plugin-FL' && !github.event.deleted && !github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: pick-release-v0.4.0-${{ github.event.after }}
+      cancel-in-progress: false
+    env:
+      TARGET: release/v0.4.0
+      BEFORE: ${{ github.event.before }}
+      AFTER: ${{ github.event.after }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Cherry-pick this push and open a draft PR
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="auto-pick/v0.4.0/$AFTER"
+          pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --base "$TARGET" \
+            --head "$branch" --json url,isCrossRepository --jq 'map(select(.isCrossRepository == false))[0].url // empty')
+          if [[ -n "$pr" ]]; then
+            echo "Already handled: $pr" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            # Keep the helper from the triggering source, not the release tree.
+            git show "$AFTER:.github/scripts/pick-release.sh" > "$RUNNER_TEMP/pick-release.sh"
+            git switch -c "$branch" "origin/$TARGET"
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            bash "$RUNNER_TEMP/pick-release.sh" "$BEFORE" "$AFTER"
+            if git diff --quiet "origin/$TARGET" HEAD; then
+              echo 'Changes already present; no PR needed.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          # Also recovers a run that pushed its branch but failed to open a PR.
+          gh pr create --repo "$GITHUB_REPOSITORY" --draft --base "$TARGET" --head "$branch" \
+            --title "[release/v0.4.0] Pick dev/0.5.18 push ${AFTER:0:8}" \
+            --body "Cherry-picks [this dev/0.5.18 push]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER). Review and validate before merging." \
+            >> "$GITHUB_STEP_SUMMARY"
