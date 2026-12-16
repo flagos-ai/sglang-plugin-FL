@@ -9,6 +9,8 @@ flagos_blacklist:
   - index_put_
   - _index_put_impl_
   - reciprocal
+  - repeat_interleave_self_int
+  - _unique2
 
 op_backends:
   mrotary_embedding: [reference]

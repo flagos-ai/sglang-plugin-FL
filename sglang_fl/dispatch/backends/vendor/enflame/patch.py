@@ -17,6 +17,7 @@ from .patches.multimodal_mask import patch_multimodal_mask
 from .patches.mem_cache.mtp_state import patch_mtp_state
 from .patches.speculative import patch_speculative
 from .patches.logprob import patch_logprob
+from .patches.logsumexp import patch_logsumexp
 from .patches.mtp_graph import patch_mtp_graph
 from .patches.topk import patch_topk
 from .patches.elementwise import patch_fused_sigmoid_mul
@@ -49,6 +50,7 @@ def apply_gcu_patches():
     patch_mtp_state()
     patch_speculative()
     patch_logprob()
+    patch_logsumexp()
     patch_mtp_graph()
     patch_topk()
     patch_fused_sigmoid_mul()

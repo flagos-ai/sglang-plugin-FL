@@ -1,10 +1,19 @@
-"""GCU: flagtree d8ca7a9e aborts in compute_position_kernel; use the community torch fallback."""
+"""Route GCU400 compute_position to the torch fallback; keep upstream triton on GCU300."""
 
 from __future__ import annotations
 
-import logging
+import torch
 
-logger = logging.getLogger(__name__)
+_ARCH_MAJOR_CACHE: dict = {}
+
+
+def _needs_torch_fallback(device) -> bool:
+    if device.type != "gcu":
+        return False
+    index = device.index if device.index is not None else torch.gcu.current_device()
+    if index not in _ARCH_MAJOR_CACHE:
+        _ARCH_MAJOR_CACHE[index] = torch.gcu.get_device_properties(index).major
+    return _ARCH_MAJOR_CACHE[index] >= 4
 
 
 def compute_position_gcu(
@@ -14,9 +23,11 @@ def compute_position_gcu(
     extend_seq_lens,
     extend_seq_lens_sum,
 ):
-    from sglang.srt.model_executor.forward_batch_info import compute_position_torch
+    if _needs_torch_fallback(extend_seq_lens.device):
+        from sglang.srt.model_executor.forward_batch_info import compute_position_torch
 
-    return compute_position_torch(extend_prefix_lens, extend_seq_lens)
+        return compute_position_torch(extend_prefix_lens, extend_seq_lens)
+    return original(attn_backend, extend_prefix_lens, extend_seq_lens, extend_seq_lens_sum)
 
 
 def patch_compute_position():
