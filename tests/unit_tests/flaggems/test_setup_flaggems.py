@@ -123,12 +123,13 @@ def test_flagos_blacklist_calls_enable_with_unused(
     ("vendor", "version", "affected_runtime", "excluded"),
     [
         ("ascend", "5.4.0", True, ["gelu", "lift_fresh", "lift_fresh_copy"]),
+        ("ascend", "5.6.0.dev20261216", True, ["gelu", "lift_fresh", "lift_fresh_copy"]),
+        ("ascend", None, True, ["gelu", "lift_fresh", "lift_fresh_copy"]),
         ("ascend", "5.4.0", False, []),
-        ("ascend", "5.3.0", True, []),
         ("nvidia", "5.4.0", True, []),
     ],
 )
-def test_exact_ascend_flaggems_exclusions(
+def test_ascend_flaggems_runtime_exclusions(
     monkeypatch,
     sglang_fl_module,
     fake_flag_gems,

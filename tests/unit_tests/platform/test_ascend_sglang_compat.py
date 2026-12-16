@@ -438,7 +438,11 @@ def test_ascend_mamba_state_update_patch_is_optional(monkeypatch) -> None:
     [
         ("0.5.18", "0.7.0+ascend3.5", "9.2.1", True, True),
         ("0.5.18", "0.7.0+ascend3.5", "8.5.0", True, False),
-        ("0.5.18", "0.7.1a1+ascend3.5", "9.2.1", True, False),
+        ("0.5.18", "0.7.1a1+ascend3.5", "9.2.1", True, True),
+        ("0.5.18", "0.7.2+ascend3.5", "9.2.1", True, True),
+        ("0.5.18", "0.8.0rc1.post20261214+ascend3.5", "9.2.1", True, True),
+        ("0.5.18", "0.8.0+ascend3.6", "9.2.1", True, True),
+        ("0.5.18", "0.8.0", "9.2.1", True, True),
         ("0.5.18", "0.7.0+ascend3.5", "9.2.1", False, False),
         ("0.5.19", "0.7.0+ascend3.5", "9.2.1", True, False),
     ],
