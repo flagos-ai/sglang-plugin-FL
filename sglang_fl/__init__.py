@@ -512,8 +512,7 @@ def _setup_flaggems(config: dict = None):
         blacklist = _parse_list(blacklist_str)
 
     runtime_blacklist = get_flagos_runtime_blacklist(
-        getattr(flag_gems, "vendor_name", None),
-        getattr(flag_gems, "__version__", None),
+        getattr(flag_gems, "vendor_name", None)
     )
     if runtime_blacklist:
         # Runtime exclusions also apply to explicit operator selections.

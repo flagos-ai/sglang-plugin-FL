@@ -16,8 +16,6 @@ def uses_flagtree_cann921() -> bool:
         flagtree = metadata.distribution("flagtree")
     except metadata.PackageNotFoundError:
         return False
-    if flagtree.version != "0.7.0+ascend3.5":
-        return False
 
     triton = importlib.util.find_spec("triton")
     owned_triton = Path(flagtree.locate_file("triton/__init__.py")).resolve()
