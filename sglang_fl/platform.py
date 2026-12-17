@@ -89,14 +89,18 @@ class PlatformFL(SRTPlatform):
                 "(flag_gems missing or hardware unrecognised)"
             )
         self._info = info
-        self._vendor_name: str = info.vendor_name    # "nvidia", "ascend", ...
-        self._device_type: str = info.device_type    # "cuda", "npu", ...
+        self._vendor_name: str = info.vendor_name  # "nvidia", "ascend", ...
+        self._device_type: str = info.device_type  # "cuda", "npu", ...
         self._dispatch_key: str = info.dispatch_key  # "CUDA", "NPU", ...
         self._device_count: int = info.device_count
 
         # New SGLang gates decode graph capture on this explicit capability.
-        if self._device_type == "musa" and hasattr(platform_interface, "PlatformCapabilities"):
-            self.capabilities = platform_interface.PlatformCapabilities(graph_capture=True)
+        if self._device_type == "musa" and hasattr(
+            platform_interface, "PlatformCapabilities"
+        ):
+            self.capabilities = platform_interface.PlatformCapabilities(
+                graph_capture=True
+            )
 
         # Set class-level attributes expected by DeviceMixin
         self.device_name = self._device_type
@@ -239,7 +243,9 @@ class PlatformFL(SRTPlatform):
             )
 
             return NPUGraphRunner
-        if self._device_type == "musa" and hasattr(platform_interface, "PlatformCapabilities"):
+        if self._device_type == "musa" and hasattr(
+            platform_interface, "PlatformCapabilities"
+        ):
             from sglang_fl.musa_graph import MusaDecodeGraphRunner
 
             return MusaDecodeGraphRunner
@@ -386,3 +392,46 @@ class PlatformFL(SRTPlatform):
             or server_args.attention_backend is None
         ):
             server_args.attention_backend = self.get_default_attention_backend()
+
+    # ------------------------------------------------------------------
+    # Speculative decoding & Mamba cache capabilities
+    # ------------------------------------------------------------------
+
+    def supports_speculative_algorithm(self, algorithm: str) -> bool:
+        if self._vendor_name == "mthreads" and self._device_type == "musa":
+            return algorithm in ("EAGLE", "EAGLE3", "NEXTN")
+        return False
+
+    def support_mamba_cache_extra_buffer(self) -> bool:
+        return self._vendor_name == "mthreads" and self._device_type == "musa"
+
+    def get_speculative_graph_runner_cls(self, algorithm: str, phase: str):
+        if self._vendor_name == "mthreads" and self._device_type == "musa":
+            if algorithm in ("EAGLE", "EAGLE3", "NEXTN"):
+                if phase == "draft_decode":
+                    from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
+                        EAGLEDraftCudaGraphRunner,
+                    )
+
+                    return EAGLEDraftCudaGraphRunner
+                if phase == "draft_extend":
+                    from sglang.srt.speculative.eagle_draft_extend_cuda_graph_runner import (
+                        EAGLEDraftExtendCudaGraphRunner,
+                    )
+
+                    return EAGLEDraftExtendCudaGraphRunner
+        return None
+
+    def get_torch_profiler_activity_str(self) -> str:
+        if self._device_type == "musa":
+            return "PrivateUse1"
+        if self._device_type == "cuda":
+            return "CUDA"
+        return "PrivateUse1"
+
+    def get_torch_profiler_activity(self):
+        if self._device_type == "musa":
+            return torch.profiler.ProfilerActivity.PrivateUse1
+        if self._device_type == "cuda":
+            return torch.profiler.ProfilerActivity.CUDA
+        return torch.profiler.ProfilerActivity.PrivateUse1

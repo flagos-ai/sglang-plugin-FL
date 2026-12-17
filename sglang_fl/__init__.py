@@ -266,19 +266,20 @@ def _make_dispatch_hook(config: dict = None):
       - Empty (default): all registered ops use OOT dispatch.
     """
     from sglang.srt.layers.activation import SiluAndMul
-    from sglang.srt.layers.layernorm import RMSNorm, GemmaRMSNorm
-    from sglang.srt.layers.rotary_embedding import RotaryEmbedding
-    from sglang.srt.layers.rotary_embedding.mrope import MRotaryEmbedding
+    from sglang.srt.layers.layernorm import GemmaRMSNorm, RMSNorm
     from sglang.srt.layers.moe.topk import TopK
     from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod
+    from sglang.srt.layers.rotary_embedding import RotaryEmbedding
+    from sglang.srt.layers.rotary_embedding.mrope import MRotaryEmbedding
+
     from sglang_fl.dispatch.bridge import (
-        silu_and_mul_bridge,
-        rms_norm_bridge,
-        gemma_rms_norm_bridge,
-        rotary_embedding_bridge,
-        mrotary_embedding_bridge,
-        topk_bridge,
         fused_moe_bridge,
+        gemma_rms_norm_bridge,
+        mrotary_embedding_bridge,
+        rms_norm_bridge,
+        rotary_embedding_bridge,
+        silu_and_mul_bridge,
+        topk_bridge,
     )
 
     if config is None:
@@ -397,6 +398,18 @@ def _setup_flaggems(config: dict = None):
     whitelist = _parse_list(whitelist_str)
     if blacklist_str:
         blacklist = _parse_list(blacklist_str)
+
+    from sglang_fl.utils import get_device_info
+
+    info = get_device_info()
+    if info is not None and info.vendor_name == "mthreads":
+        from sglang_fl.dispatch.backends.vendor.mthreads.aten import filter_aten
+
+        whitelist, blacklist = filter_aten(whitelist, blacklist)
+    if whitelist_str and not whitelist:
+        # Never pass an empty include to a registrar that may enable everything.
+        logger.info("No supported FlagGems operations in the requested whitelist")
+        return
 
     fg_kwargs = dict(
         record=record,
@@ -560,11 +573,11 @@ def _setup_communicator_hooks():
 
     # ── all_gatherv hook ──
 
-    def _all_gatherv_hook(original_fn, self, input_, sizes=None):
+    def _all_gatherv_hook(original_fn, self, input_, sizes=None, output=None):
         comm = getattr(self, "fl_communicator", None)
         if comm is not None and not comm.disabled:
-            return comm.all_gatherv(input_, sizes=sizes)
-        return original_fn(self, input_, sizes=sizes)
+            return comm.all_gatherv(input_, sizes=sizes, output=output)
+        return original_fn(self, input_, sizes=sizes, output=output)
 
     # ── send hook ──
 

@@ -30,3 +30,5 @@ thw = "thw"
 muh = "muh"
 # MIS means multi-item scoring in SGLang (enable_mis / --enable-mis).
 mis = "mis"
+# PyTorch ATen operator schema spelling: aten::convolution_overrideable
+overrideable = "overrideable"

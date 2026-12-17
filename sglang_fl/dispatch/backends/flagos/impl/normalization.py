@@ -43,3 +43,18 @@ def rms_norm_flagos(
     epsilon = obj.variance_epsilon
 
     return gems_rms_forward(x, residual, weight, epsilon)
+
+
+def gemma_rms_norm_flagos(
+    obj,
+    x: torch.Tensor,
+    residual: Optional[torch.Tensor] = None,
+) -> Union[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    """Gemma RMS normalization using FlagGems-sglang Triton kernels."""
+    from flaggems_sglang import gemma_fused_add_rmsnorm, gemma_rmsnorm
+
+    weight = obj.weight.data
+    epsilon = obj.variance_epsilon
+    if residual is not None:
+        return gemma_fused_add_rmsnorm(x, residual, weight, epsilon)
+    return gemma_rmsnorm(x, weight, epsilon)

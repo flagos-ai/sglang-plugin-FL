@@ -15,13 +15,66 @@
 # SGLang-FL Dispatch Configuration for MUSA (Moore Threads) platform
 prefer: flagos
 
+op_backends:
+  qwen4_qsa_dense_varlen:
+    - vendor
+  topk:
+    - vendor
+    - reference
+  gemma_rms_norm:
+    - vendor
+    - flagos
+    - reference
+
 # FlagGems tag:    v5.3.0
 # FlagGems commit: 98fae44cdf2898f39c7f24f080d7c88b83d7c593
 flagos_blacklist:
   - count_nonzero
   - cumsum
   - mm
+  - linear
   - unique
   - _unique2
   - unique_dim
   - unique_consecutive
+  - max
+  - topk
+  - index_copy_
+  # Exclude high-frequency tensor-movement, indexing, arange, zero-fill,
+  # elementwise mul, and convolution ops whose FlagGems Triton wrappers add
+  # significant dispatch or im2col overhead compared to native torch_musa /
+  # muDNN kernels on MTT S5000.
+  - copy_
+  - cat
+  - index
+  - index_put
+  - index_put_
+  - _index_put_impl_
+  - repeat_interleave
+  - arange
+  - arange_start
+  - zero
+  - zero_
+  - zero_out
+  - zeros
+  - zeros_like
+  - repeat
+  - tile
+  - convolution
+  - _convolution
+  - convolution_overrideable
+  - convolution_overrideable.out
+  - conv1d
+  - conv1d.padding
+  - conv2d
+  - conv2d.padding
+  - conv3d
+  - conv3d.padding
+  - cudnn_convolution
+  - _conv_depthwise2d
+  - mul
+  - mul_
+  - mul.Tensor
+  - mul.Scalar
+  - mul_.Tensor
+  - mul_.Scalar
