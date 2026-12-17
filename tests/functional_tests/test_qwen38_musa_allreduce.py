@@ -27,9 +27,10 @@ from sglang_fl.distributed.device_communicators.musa_custom_ar import (
     MusaCustomAllreduce,
 )  # noqa: E402
 
+WORLD = int(os.environ.get("WORLD_SIZE", "1"))
 pytestmark = pytest.mark.skipif(
-    int(os.environ.get("WORLD_SIZE", "1")) != 8,
-    reason="requires eight local MUSA ranks launched by torchrun",
+    WORLD not in (2, 4, 8),
+    reason="requires 2, 4 or 8 local MUSA ranks launched by torchrun",
 )
 
 
@@ -82,7 +83,8 @@ def test_eager_and_recaptured_graphs(communication, flagcx, rows, hidden):
         for phase in range(3):
             data = expected_input(rows, hidden, comm.rank, phase)
             expected = sum(
-                expected_input(rows, hidden, peer, phase).float() for peer in range(8)
+                expected_input(rows, hidden, peer, phase).float()
+                for peer in range(WORLD)
             ).bfloat16()
             partial.copy_(data)
             actual = comm.custom_all_reduce(partial)
@@ -109,7 +111,8 @@ def test_eager_and_recaptured_graphs(communication, flagcx, rows, hidden):
             graph.replay()
             torch.musa.synchronize()
             expected = sum(
-                expected_input(rows, hidden, peer, phase).float() for peer in range(8)
+                expected_input(rows, hidden, peer, phase).float()
+                for peer in range(WORLD)
             ).bfloat16()
             torch.testing.assert_close(actual.cpu(), expected, atol=0, rtol=0)
         del graph, actual, partial
@@ -126,14 +129,37 @@ def test_flagcx_prefill_inplace_alias(flagcx, rows, hidden):
         result = flagcx.all_reduce(partial)
         assert result is partial
         torch.musa.synchronize()
-        assert torch.all(result == 36 + 8 * phase).item()
+        assert torch.all(result == WORLD * (WORLD + 1) // 2 + WORLD * phase).item()
+
+
+def test_uneven_gather_and_reused_output(flagcx):
+    from sglang_fl.distributed.communicator import CommunicatorFL
+
+    comm = CommunicatorFL.__new__(CommunicatorFL)
+    comm._flagcx_comm = flagcx
+    comm.world_size = WORLD
+    comm.rank_in_group = flagcx.rank
+    sizes = list(range(1, WORLD + 1))
+    x = torch.full(
+        (sizes[flagcx.rank], 4), flagcx.rank, dtype=torch.float32, device=flagcx.device
+    )
+    output = x.new_empty((sum(sizes), 4))
+    actual = comm.all_gatherv(x, sizes, output)
+    assert len(actual) == 1 and actual[0] is output
+    torch.musa.synchronize()
+    expected = torch.cat(
+        [torch.full((count, 4), float(i)) for i, count in enumerate(sizes)]
+    )
+    torch.testing.assert_close(output.cpu(), expected)
+    with pytest.raises(ValueError):
+        comm.all_gatherv(x, sizes, output[:-1])
 
 
 def test_group_destroy_and_rebuild(communication):
     comm = communication
     comm.close()
     for generation in range(2):
-        group = dist.new_group(list(range(8)), backend="gloo")
+        group = dist.new_group(list(range(WORLD)), backend="gloo")
         replacement = MusaCustomAllreduce(group, comm.device)
         partial = torch.full(
             (64, 2560),
@@ -145,7 +171,9 @@ def test_group_destroy_and_rebuild(communication):
         torch.musa.synchronize()
         torch.testing.assert_close(
             actual.cpu(),
-            torch.full_like(actual.cpu(), 36 + 8 * generation),
+            torch.full_like(
+                actual.cpu(), WORLD * (WORLD + 1) // 2 + WORLD * generation
+            ),
             atol=0,
             rtol=0,
         )

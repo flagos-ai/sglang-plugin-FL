@@ -187,16 +187,30 @@ The custom communication path also requires the vendor
 Preserve the vendor TVM-FFI build supplied with MATE; the generic PyPI build does
 not provide this MUSA JIT interface.
 
-The `qwen38-musa` extra pins the public FlagGems-sglang commit used by this
-integration, including its HC, QSA, PLE, decode metadata and source-built MUSA
-communication APIs. The pinned operator commit is
-[`73bd13f8f78245547b78c035c6036de9e1091702`](https://github.com/zhaiyansen/FlagGems-sglang/commit/73bd13f8f78245547b78c035c6036de9e1091702):
+### Qwen3.8 MTP on MUSA (incremental review)
+
+The `qwen38-musa` extra still points to the pre-MTP operator revision
+`73bd13f8f78245547b78c035c6036de9e1091702`. Installing that extra alone cannot
+reproduce this branch. Before release, update its pin to the public commit
+for the companion operator change. For local review, build wheels from both
+checkouts in the existing MUSA runtime and install them together.
 
 ```bash
-pip install -e ".[qwen38-musa]"
+python -m pip wheel --no-deps --no-build-isolation -w wheels ../FlagGems-sglang .
+python -m pip install --no-deps --force-reinstall wheels/*.whl
 export FLAGCX_PATH=/path/to/FlagCX
-MODEL_PATH=/models/Qwen3.8-Flash-Next bash examples/qwen3_8_flash_next_musa.sh
+MODEL_PATH=/models/Qwen3.8-Flash-Next bash examples/qwen3_8_flash_next_mtp_musa.sh eager
 ```
+
+The example uses BF16, TP8, DP attention with four groups and NEXTN
+(steps 3, top-k 1, four draft tokens). Validate accuracy and acceptance in
+eager mode before using `graph`. The optional idle-prefill window defaults to
+zero. To evaluate burst aggregation set `SGLANG_DP_IDLE_PREFILL_WAIT_S=0.5`
+on every rank. Do not enable PrefillDelayer concurrently. The window ends
+when all groups are ready, any group has short or running work, or the
+deadline expires. The model uses approximate unordered QSA Top-512 above
+4095 score columns. BF16 rounding may change the selected blocks at the
+cutoff, including with FP32 input scores.
 
 The model hooks are installed only on MUSA and act on Qwen3.8 model instances.
 Numerical operations resolve through the shared dispatch policy before execution;

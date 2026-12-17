@@ -92,7 +92,7 @@ def test_custom_ar_selection_rejects_unvalidated_inputs(
 ):
     communicator = MusaCustomAllreduce.__new__(MusaCustomAllreduce)
     communicator.device = SimpleNamespace(type="musa", index=0)
-    communicator.max_size = 2 * 1024 * 1024
+    communicator.max_size = 8 * 1024 * 1024
     communicator._capturing = True
     tensor = SimpleNamespace(
         device=SimpleNamespace(type=device, index=0),
@@ -161,7 +161,7 @@ def test_group_dispatch_preserves_non_target_path(monkeypatch):
 def test_capture_selection_requires_registered_group(monkeypatch):
     comm = MusaCustomAllreduce.__new__(MusaCustomAllreduce)
     comm.device = SimpleNamespace(type="musa", index=0)
-    comm.max_size = 2 * 1024 * 1024
+    comm.max_size = 8 * 1024 * 1024
     comm._capturing = False
     tensor = SimpleNamespace(
         device=comm.device,
@@ -192,11 +192,31 @@ def test_destroy_releases_custom_group_before_framework():
     assert group.ca_comm is None and group._fl_qwen38_custom_ar is None
 
 
-@pytest.mark.parametrize("rows", [1, 7, 32])
-def test_custom_ar_keeps_smaller_batches_on_flagcx(rows):
+@pytest.mark.parametrize("rows", [1, 7, 32, 64, 320])
+@pytest.mark.parametrize("width", [2560, 10240])
+def test_custom_ar_accepts_decode_graph_row_range(rows, width):
     comm = MusaCustomAllreduce.__new__(MusaCustomAllreduce)
     comm.device = SimpleNamespace(type="musa", index=0)
-    comm.max_size = 2 * 1024 * 1024
+    comm.max_size = 8 * 1024 * 1024
+    comm._capturing = True
+    tensor = SimpleNamespace(
+        device=comm.device,
+        dtype=torch.bfloat16,
+        is_contiguous=lambda: True,
+        ndim=2,
+        shape=(rows, width),
+        numel=lambda: rows * width,
+        element_size=lambda: 2,
+        data_ptr=lambda: 0x1000,
+    )
+    assert comm.should_custom_ar(tensor)
+
+
+@pytest.mark.parametrize("rows", [0, 321, 512])
+def test_custom_ar_rejects_out_of_range_rows(rows):
+    comm = MusaCustomAllreduce.__new__(MusaCustomAllreduce)
+    comm.device = SimpleNamespace(type="musa", index=0)
+    comm.max_size = 8 * 1024 * 1024
     comm._capturing = True
     tensor = SimpleNamespace(
         device=comm.device,
