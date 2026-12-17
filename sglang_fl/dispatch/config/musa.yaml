@@ -25,3 +25,11 @@ flagos_blacklist:
   - _unique2
   - unique_dim
   - unique_consecutive
+
+op_backends:
+  chunk_gated_delta_rule:
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - vendor
+  fused_moe:
+    - vendor
