@@ -32,14 +32,14 @@ class MusaCustomAllreduce:
     original_disabled = False
     requires_graph_capture_registration_recapture = False
 
-    def __init__(self, group, device, max_size=2 * 1024 * 1024):
+    def __init__(self, group, device, max_size=8 * 1024 * 1024):
         from flaggems_sglang.runtime.backend._mthreads.communication import all_reduce
 
         self.kernels = all_reduce
         self.group, self.device = group, torch.device(device)
         self.rank, self.world_size = dist.get_rank(group), dist.get_world_size(group)
-        if self.world_size != 8 or self.device.type != "musa":
-            raise ValueError("MUSA custom AllReduce requires a local TP8 group")
+        if self.world_size not in (2, 4, 8) or self.device.type != "musa":
+            raise ValueError("MUSA custom AllReduce requires a local TP2/TP4/TP8 group")
         self.max_size = max_size
         self.library = CudaRTLibrary()
         self._driver = ctypes.CDLL("libmusa.so")
@@ -75,8 +75,7 @@ class MusaCustomAllreduce:
         ]
 
     def should_custom_ar(self, tensor):
-        # Only the measured batch-64 decode graphs select this backend. Eager
-        # execution and smaller graphs retain the established FlagCX sum.
+        # Only capture validated decode/verify shapes. Eager uses FlagCX.
         return (
             not self.disabled
             and self._capturing
@@ -84,7 +83,7 @@ class MusaCustomAllreduce:
             and tensor.dtype == torch.bfloat16
             and tensor.is_contiguous()
             and tensor.ndim == 2
-            and tensor.shape[0] == 64
+            and 1 <= tensor.shape[0] <= 320
             and tensor.shape[1] in (2560, 10240)
             and tensor.numel() * tensor.element_size() <= self.max_size
             and tensor.data_ptr() % 16 == 0
@@ -124,6 +123,8 @@ class MusaCustomAllreduce:
                         ).value
                     pointer = self._opened[handle] + offset
                 pointers.append(pointer)
+            if len(pointers) < 8:
+                pointers.extend([0] * (8 - len(pointers)))
             self.graph_rank_data[first + index].copy_(
                 torch.tensor(pointers, dtype=torch.int64, device="cpu")
             )
@@ -146,7 +147,7 @@ class MusaCustomAllreduce:
                 out,
                 self.meta_ptrs[self.rank],
                 self.rank,
-                8,
+                self.world_size,
                 shot,
             )
         else:
@@ -158,7 +159,7 @@ class MusaCustomAllreduce:
                 self.meta_ptrs[self.rank],
                 self.buffer_ptrs[self.rank],
                 self.rank,
-                8,
+                self.world_size,
                 shot,
             )
         return out

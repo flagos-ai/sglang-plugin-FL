@@ -174,49 +174,57 @@ class CommunicatorFL:
         self,
         input_: Union[torch.Tensor, List[torch.Tensor]],
         sizes: Optional[List[int]] = None,
-    ) -> Union[torch.Tensor, List[torch.Tensor]]:
-        """All-gather with variable sizes per rank."""
-        world_size = self.world_size
+        output: Optional[torch.Tensor] = None,
+    ) -> List[torch.Tensor]:
+        """Validate the entire operation before issuing the first collective."""
+        single = isinstance(input_, torch.Tensor)
+        if output is not None and not single:
+            raise ValueError("output requires a single-tensor input")
+        inputs = [input_] if single else list(input_)
+        if sizes is not None and (
+            len(sizes) != self.world_size
+            or any(type(n) is not int or n < 0 for n in sizes)
+        ):
+            raise ValueError("sizes must contain a nonnegative count per rank")
+        uneven = sizes is not None and len(set(sizes)) > 1
+        comm = self._flagcx_comm
+        use_flagcx = comm is not None and not comm.disabled
+        if uneven and not (use_flagcx and callable(getattr(comm, "all_gatherv", None))):
+            raise NotImplementedError("variable sizes require FlagCX all_gatherv")
 
-        def _all_gather_single(inp: torch.Tensor, sizes: Optional[List[int]]):
-            input_size = inp.size()
-            if sizes is not None:
-                assert len(sizes) == world_size
-                assert inp.shape[0] == sizes[self.rank_in_group]
-                output_size = (sum(sizes),) + input_size[1:]
-                # If all sizes equal, treat as uniform
-                if all(s == sizes[0] for s in sizes):
-                    sizes = None
-            else:
-                output_size = (input_size[0] * world_size,) + input_size[1:]
+        outputs = []
+        inputs = [inp.contiguous() for inp in inputs]
+        for inp in inputs:
+            if inp.ndim == 0:
+                raise ValueError("all_gatherv requires at least one dimension")
+            if sizes is not None and inp.size(0) != sizes[self.rank_in_group]:
+                raise ValueError("local input length differs from sizes")
+            rows = sum(sizes) if sizes is not None else inp.size(0) * self.world_size
+            shape = (rows, *inp.shape[1:])
+            if output is not None and (
+                tuple(output.shape) != shape
+                or output.dtype != inp.dtype
+                or output.device != inp.device
+                or not output.is_contiguous()
+            ):
+                raise ValueError("incompatible all_gatherv output buffer")
+            outputs.append(output if output is not None else inp.new_empty(shape))
 
-            output_tensor = torch.empty(output_size, dtype=inp.dtype, device=inp.device)
-
-            if self._flagcx_comm and not self._flagcx_comm.disabled:
-                if sizes is not None and hasattr(self._flagcx_comm, "all_gatherv"):
-                    self._flagcx_comm.all_gatherv(output_tensor, inp, sizes=sizes)
-                else:
-                    self._flagcx_comm.all_gather(output_tensor, inp)
-            else:
-                dist.all_gather_into_tensor(output_tensor, inp, group=self.device_group)
-
-            return output_tensor
-
-        if isinstance(input_, torch.Tensor):
-            input_ = [input_]
-
-        if self._flagcx_comm and not self._flagcx_comm.disabled:
-            output_list = []
-            self._flagcx_comm.group_start()
-            for inp in input_:
-                output_list.append(_all_gather_single(inp, sizes=sizes))
-            self._flagcx_comm.group_end()
-            return output_list
+        if uneven:
+            # FlagCX implements each uneven gather as its own broadcast group.
+            for dest, src in zip(outputs, inputs):
+                comm.all_gatherv(dest, src, sizes=sizes)
+        elif use_flagcx:
+            comm.group_start()
+            try:
+                for dest, src in zip(outputs, inputs):
+                    comm.all_gather(dest, src)
+            finally:
+                comm.group_end()
         else:
-            output_list = []
-            for inp in input_:
-                output_list.append(_all_gather_single(inp, sizes=sizes))
-            return output_list
+            for dest, src in zip(outputs, inputs):
+                dist.all_gather_into_tensor(dest, src, group=self.device_group)
+        return outputs
 
     # ─── send ────────────────────────────────────────────────────────────────
 
