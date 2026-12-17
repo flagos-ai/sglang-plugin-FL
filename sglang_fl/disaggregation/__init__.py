@@ -12,20 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""FlagCX PD-disaggregation KV transfer backend.
+"""Load the matching PD wire protocol only when the backend is selected."""
 
-Importing this package pulls in ``conn.py``, which transitively loads the
-FlagCX shared library. Keep it out of the plugin's import path at load time --
-``patch.py`` only imports it lazily, once the user actually selects
-``--disaggregation-transfer-backend flagcx``.
-"""
-
-from sglang_fl.disaggregation.conn import (
-    FlagcxKVBootstrapServer,
-    FlagcxKVManager,
-    FlagcxKVReceiver,
-    FlagcxKVSender,
-)
+from importlib import import_module
+from importlib.metadata import version
 
 __all__ = [
     "FlagcxKVBootstrapServer",
@@ -33,3 +23,11 @@ __all__ = [
     "FlagcxKVReceiver",
     "FlagcxKVSender",
 ]
+
+
+def __getattr__(name):
+    if name not in __all__:
+        raise AttributeError(name)
+    # Keep the original connector for vendor deployments pinned to SGLang 0.5.
+    module = ".conn" if version("sglang").startswith("0.5.") else ".conn_v1"
+    return getattr(import_module(module, __name__), name)

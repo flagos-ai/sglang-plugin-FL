@@ -33,9 +33,10 @@ import ctypes
 import logging
 import os
 import sys
+from functools import lru_cache
 from importlib import import_module
 from importlib.machinery import PathFinder
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 
 import torch
 import torch.distributed as dist
@@ -55,6 +56,16 @@ def _import_flagcx_api():
     return import_module("plugin.interservice.flagcx_wrapper")
 
 
+@lru_cache(maxsize=None)
+def _load_source_bindings(path):
+    # The ctypes API is standalone. Importing flagcx.__init__ instead would
+    # require its separate torch C++ extension even for a Makefile-only build.
+    spec = spec_from_file_location("_sglang_fl_flagcx_api", path)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _import_source_flagcx_api():
     """Import the API used with a library under an explicit FLAGCX_PATH."""
     flagcx_path = os.getenv("FLAGCX_PATH")
@@ -65,6 +76,10 @@ def _import_source_flagcx_api():
         )
     if not os.path.isdir(flagcx_path):
         raise RuntimeError(f"FLAGCX_PATH={flagcx_path} is not a valid directory.")
+
+    source_api = os.path.join(flagcx_path, "src", "flagcx", "api.py")
+    if os.path.isfile(source_api):
+        return _load_source_bindings(os.path.realpath(source_api))
 
     if flagcx_path not in sys.path:
         sys.path.append(flagcx_path)

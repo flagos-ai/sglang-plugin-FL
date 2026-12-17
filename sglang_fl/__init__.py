@@ -903,20 +903,27 @@ def _setup_communicator_hooks():
             )
         return original_fn(self, src=src, all_gather_group=all_gather_group)
 
-    # ── SGLang 0.5.18 PP graceful-shutdown compatibility ──
+    # ── PP graceful-shutdown compatibility ──
 
     def _pp_get_next_batch_hook(original_fn, self, *args, **kwargs):
-        """Let a propagated ShutdownReq terminate the v0.5.18 PP loop.
+        """Let a propagated ShutdownReq terminate the PP loop.
 
         The regular scheduler loop checks ``gracefully_exit`` itself, but the
-        v0.5.18 pipeline loop does not.  This hook runs after PP stage 0 has
+        pipeline loop does not. This hook runs after PP stage 0 has
         forwarded the request to the next stage.  Complete that asynchronous
         CPU send before unwinding with ``SystemExit``; the scheduler launcher
         intentionally catches ``Exception`` rather than ``BaseException``, so
         the child exits cleanly instead of reporting a scheduler crash.
         """
-        pp_size = getattr(getattr(self, "ps", None), "pp_size", 1)
-        if getattr(self, "gracefully_exit", False) and pp_size > 1:
+        if not getattr(self, "gracefully_exit", False):
+            return original_fn(self, *args, **kwargs)
+        # 1.0 stores the group directly on Scheduler. 0.5 exposes its size
+        # through the parallel state object instead.
+        pp_group = getattr(self, "pp_group", None)
+        pp_size = getattr(pp_group, "world_size", None)
+        if pp_size is None:
+            pp_size = getattr(getattr(self, "ps", None), "pp_size", 1)
+        if pp_size > 1:
             send_req_work = getattr(self, "send_req_work", None)
             if send_req_work:
                 self._pp_commit_comm_work(send_req_work)

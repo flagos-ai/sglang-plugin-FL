@@ -9,7 +9,7 @@ Source layout:
 | File | Role |
 |---|---|
 | `patch.py` | Registers `flagcx` as a valid `--disaggregation-transfer-backend` value, injects the `TransferBackend` enum member, and wraps `get_kv_class` |
-| `conn.py` | `FlagcxKVManager` / `FlagcxKVSender` / `FlagcxKVReceiver` / `FlagcxKVBootstrapServer` |
+| `conn_v1.py` / `conn.py` | SGLang 1.0 control protocol with the FlagCX transport / legacy 0.5 connector |
 | `transfer_engine.py` | `FlagCXTransferEngine` — memory registration and batched one-sided writes via `flagcxP2pBatchWriteSync` |
 
 The plugin is auto-loaded through its setuptools entry point, and Layer 4 is enabled by default
@@ -33,11 +33,12 @@ The plugin is auto-loaded through its setuptools entry point, and Layer 4 is ena
 1. Follow [sglang-plugin-FL/README.md](https://github.com/flagos-ai/sglang-plugin-FL/blob/main/README.md)
    to install the required packages. Note: `sglang[all]>=0.5.11` is required.
 
-2. Make sure FlagCX builds cleanly:
+2. For the 1.0 NVIDIA build and runtime checks, follow the [pinned FlagCX build guide](../../docs/nvidia-flagcx.md). The equivalent build flags are:
 
    ```bash
    git clone https://github.com/flagos-ai/FlagCX.git
-   cd FlagCX && make USE_NVIDIA=1
+    cd FlagCX && git checkout --detach 5420beeddea4b83802fa01dab5c0f861c54b2400
+    make USE_NVIDIA=1 USE_IBUC=1
    ```
 
    If the build fails on your platform, see
