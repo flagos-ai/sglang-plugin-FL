@@ -27,7 +27,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cuda = ["sglang==0.5.18"]
+# FlagGems 5.4.0 is distributed through the FlagOS index, not public PyPI.
+cuda = ["sglang==1.0.0", "flag-gems==5.4.0"]
 
 [project.entry-points."sglang.srt.platforms"]
 sglang_fl = "sglang_fl:activate_platform"

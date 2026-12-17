@@ -4,11 +4,10 @@
 set -euo pipefail
 git config --global --add safe.directory "$(pwd)"
 echo "=== Installing sglang-plugin-FL (CUDA) ==="
-# The upstream runtime is based on Ubuntu 24.04 and marks its system Python as
-# externally managed (PEP 668). This is an ephemeral CI container, so install
-# only the editable plugin and explicitly preserve every pinned dependency.
+# The upstream image puts its /opt/sglang virtual environment first on PATH.
+# Install only the editable plugin, without re-resolving the runtime.
 python3 -m pip install \
-    --break-system-packages --no-deps --no-build-isolation -e .
+    --no-deps --no-build-isolation -e .
 python3 .github/scripts/nvidia/verify_environment.py \
     --require-gpu --require-ci --min-gpus 4
 echo "=== Installation complete ==="

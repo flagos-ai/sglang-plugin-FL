@@ -3,9 +3,9 @@
 
 platform: nvidia
 
-# Docker image built from docker/cuda/containerfile. Keep the SGLang version in
-# the tag so an old 0.5.11 image cannot be mistaken for the 0.5.18 CI runtime.
-ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl:0.2.0-cuda-sglang0.5.18-ci
+# Set to the published digest of docker/cuda/containerfile's ci target only
+# after NVIDIA validation. No 1.0.0 plugin image has been verified here.
+ci_image: ""
 
 # Runner labels for this hardware
 runner_labels:

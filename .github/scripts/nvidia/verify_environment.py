@@ -1,30 +1,36 @@
 #!/usr/bin/env python3
-"""Verify the pinned NVIDIA SGLang 0.5.18 CI environment."""
+"""Verify the NVIDIA SGLang 1.0.0 release environment."""
 
 from __future__ import annotations
 
 import argparse
 import importlib
+import platform
 import sys
 from importlib import metadata
 
+from packaging.specifiers import SpecifierSet
+
 
 EXPECTED_RUNTIME_DISTRIBUTIONS = {
-    "sglang": "0.5.18",
-    "torch": "2.13.0+cu130",
-    "sglang-kernel": "0.4.6.post1",
-    "flagtree": "0.6.2a1",
-    "flag-gems": "5.3.6.dev0+g8ea5925",
-    "flashinfer-python": "0.6.17",
-    "numpy": "2.3.5",
-    "packaging": "26.3",
-    "PyYAML": "6.0.1",
-    "SQLAlchemy": "2.0.48",
+    "sglang": "==1.0.0",
+    "torch": "==2.14.1+cu130",
+    "sglang-kernel": "==0.4.11",
+    "flashinfer-python": "==0.7.4",
+    "sgl-flash-mla": "==1.0.5",
+    "transformers": "==5.19.0",
+    "xgrammar": "==0.2.7",
+    "triton": "~=3.8.0",  # PyTorch 2.14.1 Linux wheel requirement
+    "flag-gems": "==5.4.0",
+    "numpy": "",
+    "packaging": ">=26.0",
+    "PyYAML": "==6.0.1",
+    "SQLAlchemy": ">=1.4.31,<2.1",
 }
 
 EXPECTED_CI_DISTRIBUTIONS = {
-    "pytest": "9.1.1",
-    "pytest-timeout": "2.4.0",
+    "pytest": "==9.1.1",
+    "pytest-timeout": "==2.4.0",
 }
 
 
@@ -33,7 +39,7 @@ def _require_distribution(name: str, expected: str) -> None:
         actual = metadata.version(name)
     except metadata.PackageNotFoundError as exc:
         raise RuntimeError(f"required distribution is missing: {name}") from exc
-    if actual != expected:
+    if actual not in SpecifierSet(expected):
         raise RuntimeError(f"{name} must be {expected}, found {actual}")
     print(f"[cuda-env] {name}={actual}")
 
@@ -49,27 +55,24 @@ def verify(
 
     for name, expected in EXPECTED_RUNTIME_DISTRIBUTIONS.items():
         _require_distribution(name, expected)
+    if platform.machine() == "x86_64":
+        _require_distribution("sgl-fa3", "==0.1.0")
     if require_ci:
         for name, expected in EXPECTED_CI_DISTRIBUTIONS.items():
             _require_distribution(name, expected)
 
     try:
-        standalone_triton = metadata.version("triton")
+        flagtree = metadata.version("flagtree")
     except metadata.PackageNotFoundError:
-        standalone_triton = None
-    if standalone_triton is not None:
-        raise RuntimeError(
-            "the standalone triton distribution must be uninstalled; "
-            f"found triton={standalone_triton}"
-        )
+        pass
+    else:
+        raise RuntimeError(f"flagtree={flagtree} conflicts with upstream Triton")
 
     triton = importlib.import_module("triton")
     triton_version = getattr(triton, "__version__", "unknown")
-    if triton_version != "3.6.0":
-        raise RuntimeError(
-            f"FlagTree must provide triton 3.6.0, found {triton_version}"
-        )
-    print(f"[cuda-env] triton-module={triton_version} (provided by FlagTree)")
+    if triton_version != metadata.version("triton"):
+        raise RuntimeError(f"Triton module/distribution mismatch: {triton_version}")
+    print(f"[cuda-env] triton-module={triton_version}")
 
     torch = importlib.import_module("torch")
     if torch.version.cuda != "13.0":

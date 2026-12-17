@@ -36,6 +36,8 @@ Chip vendors only need to implement a backend class + `register_ops.py`. The dis
 
 ## Environment
 
+**NVIDIA 1.0 development branch:** start with `lmsysorg/sglang:v1.0.0`, retain its Torch/Triton stack, and use the [CUDA image recipe](docker/cuda/containerfile). See the [manual acceptance checklist](docs/nvidia-1.0-acceptance.md). The environment, installation commands and results below describe **the 0.5.18 baseline**, not evidence of 1.0 compatibility.
+
 | Package | Version |
 |---------|---------|
 | SGLang | 0.5.18 |
@@ -48,7 +50,7 @@ Chip vendors only need to implement a backend class + `register_ops.py`. The dis
 | Python | 3.12 |
 | CUDA runtime | 13.0 |
 
-This table is the current **NVIDIA CUDA** target. MUSA CI uses SGLang v0.5.18
+This table records the previous **NVIDIA CUDA** environment. MUSA CI uses SGLang v0.5.18
 with vendor Torch 2.9.0; see the [MUSA empty container recipe](docker/mthreads/empty-0.5.18.containerfile).
 The Ascend target has also been upgraded to SGLang v0.5.18 on the CANN 8.5 /
 torch_npu 2.8 empty runtime.
@@ -107,7 +109,7 @@ were not available in the shared model directory.
 
 ## Quick Start
 
-### Option A: Standard Install (NVIDIA CUDA)
+### Option A: Standard Install (NVIDIA CUDA, historical 0.5.18 baseline)
 
 1. Prepare an SGLang v0.5.18 NVIDIA environment with the dependency versions
    listed above. The official `lmsysorg/sglang:v0.5.18-runtime` image is a

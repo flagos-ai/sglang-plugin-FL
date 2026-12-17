@@ -7,5 +7,5 @@
 !docker/cuda/containerfile
 !.github/
 !.github/scripts/
-!.github/scripts/cuda/
-!.github/scripts/cuda/verify_environment.py
+!.github/scripts/nvidia/
+!.github/scripts/nvidia/verify_environment.py

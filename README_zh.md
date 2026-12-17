@@ -52,6 +52,8 @@ SGLang 的推理引擎依赖 NVIDIA 专有组件：flashinfer 用于 attention�
 
 ## 环境依赖
 
+**NVIDIA 1.0 开发分支：**以 `lmsysorg/sglang:v1.0.0` 为基础，保留镜像自带的 Torch/Triton，使用 [CUDA 镜像配方](docker/cuda/containerfile)，按[手工验收清单](docs/nvidia-1.0-acceptance.md)验证。下方版本、安装命令和实测结果均为 **0.5.18 历史基线**，不代表 1.0 已通过。
+
 | 组件 | 版本 |
 |------|------|
 | SGLang | 0.5.18 |
@@ -64,7 +66,7 @@ SGLang 的推理引擎依赖 NVIDIA 专有组件：flashinfer 用于 attention�
 | Python | 3.12 |
 | CUDA runtime | 13.0 |
 
-上表是当前 **NVIDIA CUDA** 目标环境。MUSA CI 使用 SGLang v0.5.18 和厂商
+上表记录此前的 **NVIDIA CUDA** 环境。MUSA CI 使用 SGLang v0.5.18 和厂商
 Torch 2.9.0，构建方式见 [MUSA empty 容器配置](docker/mthreads/empty-0.5.18.containerfile)。
 Ascend 目标也已升级到 CANN 8.5 / torch_npu 2.8 empty runtime 上的 SGLang
 v0.5.18。
@@ -112,7 +114,7 @@ FlagGems 路径合计 30 项 GPU 算子测试通过，包含 packed decode graph
 
 ## 快速开始
 
-### 方式 A：标准安装（NVIDIA CUDA）
+### 方式 A：标准安装（NVIDIA CUDA，0.5.18 历史基线）
 
 1. 按上表准备 SGLang v0.5.18 NVIDIA 环境，可从官方
    `lmsysorg/sglang:v0.5.18-runtime` 镜像开始配置；NVIDIA 通信继续使用 NCCL。
