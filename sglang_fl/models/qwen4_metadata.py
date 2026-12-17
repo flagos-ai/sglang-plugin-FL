@@ -17,6 +17,14 @@
 from sglang_fl.dispatch import resolve_op
 
 
+def _can_replay_with_gpu_kernels(original, self, metadata, seq_lens):
+    if seq_lens.device.type == "musa" and self.req_to_token is not None:
+        from sglang.srt.mem_cache.qsa_kv_pool import QSATokenToKVPool
+
+        return isinstance(metadata.indexer_metadata.token_to_kv_pool, QSATokenToKVPool)
+    return original(self, metadata, seq_lens)
+
+
 def _replay_metadata(
     original,
     self,
@@ -71,14 +79,110 @@ def _replay_metadata(
     self.forward_metadata = metadata
 
 
+def _replay_multistep_draft_metadata(original, self, forward_batch, in_capture=False):
+    if (
+        not in_capture
+        and forward_batch.seq_lens.device.type == "musa"
+        and self.attn_backends
+    ):
+        from sglang.srt.layers.attention.qsa.graph_metadata import (
+            launch_draft_graph_metadata,
+            prepare_draft_graph_metadata,
+        )
+        from sglang.srt.model_executor.forward_batch_info import ForwardMode
+
+        num_padding = getattr(forward_batch, "num_padding", None)
+        num_padding = num_padding if num_padding is not None else 0
+        bs = forward_batch.batch_size
+        # The upstream preparation builds a small tuple of borrowed tensor
+        # references. Rebuild it so recapture and pool replacement cannot
+        # replay stale addresses for an unchanged batch size.
+        first = self.attn_backends[0]
+        metadata = tuple(
+            backend._cuda_graph_metadata[(ForwardMode.DECODE, bs)]
+            for backend in self.attn_backends
+        )
+        pool = metadata[0].indexer_metadata.token_to_kv_pool
+        if all(
+            backend.req_to_token is first.req_to_token
+            and backend.token_to_kv_pool is pool
+            and backend._can_replay_with_gpu_kernels(m, forward_batch.seq_lens)
+            and m.indexer_metadata.token_to_kv_pool is pool
+            and m.sequence_lengths.numel() == bs
+            and m.indexer_metadata.graph_compressed_page_table.shape
+            == metadata[0].indexer_metadata.graph_compressed_page_table.shape
+            for backend, m in zip(self.attn_backends, metadata)
+        ):
+            args = prepare_draft_graph_metadata(metadata, first.req_to_token, pool)
+            launch_draft_graph_metadata(
+                args,
+                forward_batch.seq_lens,
+                forward_batch.req_pool_indices,
+                bs,
+                num_padding,
+            )
+            for backend, m in zip(self.attn_backends, metadata):
+                backend.forward_metadata = m
+            return
+    return original(self, forward_batch, in_capture=in_capture)
+
+
+def _compute_position_musa(
+    original, attn_backend, extend_prefix_lens, extend_seq_lens, extend_seq_lens_sum
+):
+    if extend_prefix_lens.device.type == "musa":
+        from sglang.srt.model_executor.forward_batch_info import compute_position_triton
+
+        return compute_position_triton(
+            extend_prefix_lens, extend_seq_lens, extend_seq_lens_sum
+        )
+    return original(
+        attn_backend, extend_prefix_lens, extend_seq_lens, extend_seq_lens_sum
+    )
+
+
+def _init_multistep(original, self, model_runner, topk, speculative_num_steps):
+    from sglang.srt.runtime_context import get_spec
+
+    draft = get_spec().speculative_num_draft_tokens
+    if (speculative_num_steps, topk, draft) != (3, 1, 4):
+        raise NotImplementedError(
+            "Qwen3.8 MUSA MTP requires steps=3, topk=1 and draft_tokens=4"
+        )
+    return original(self, model_runner, topk, speculative_num_steps)
+
+
 def hooks():
     from sglang.srt.plugins.hook_registry import HookType
 
     return [
         (
             "sglang.srt.layers.attention.qwen_sparse_attn_backend."
+            "QwenSparseMultiStepDraftBackend.__init__",
+            _init_multistep,
+            HookType.AROUND,
+        ),
+        (
+            "sglang.srt.model_executor.forward_batch_info.compute_position",
+            _compute_position_musa,
+            HookType.AROUND,
+        ),
+        (
+            "sglang.srt.layers.attention.qwen_sparse_attn_backend."
+            "QwenSparseAttnBackend._can_replay_with_gpu_kernels",
+            _can_replay_with_gpu_kernels,
+            HookType.AROUND,
+        ),
+        (
+            "sglang.srt.layers.attention.qwen_sparse_attn_backend."
             "QwenSparseAttnBackend._replay_cuda_graph_metadata",
             _replay_metadata,
             HookType.AROUND,
-        )
+        ),
+        (
+            "sglang.srt.layers.attention.qwen_sparse_attn_backend."
+            "QwenSparseMultiStepDraftBackend.init_forward_metadata_out_graph",
+            _replay_multistep_draft_metadata,
+            HookType.AROUND,
+        ),
     ]

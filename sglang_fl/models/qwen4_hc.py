@@ -132,9 +132,9 @@ def _ple_norm(original, self, x):
 
 def prepare_model(result, self, *args, **kwargs):
     """Bind packed checkpoint views before loading weights for this model."""
+    from sglang.srt.layers.attention.qsa.qsa_indexer import QSAIndexer
     from sglang.srt.layers.hyperconnection import GatedResidual, GroupedGemmaRMSNorm
     from sglang.srt.models.qwen4_exp import Qwen4ExpPLEGroupedNorm
-    from sglang.srt.layers.attention.qsa.qsa_indexer import QSAIndexer
 
     from sglang_fl.dispatch.backends.flagos.qwen4 import OP_NAMES
 
@@ -169,16 +169,29 @@ def prepare_model(result, self, *args, **kwargs):
 
 
 def hooks():
+    from importlib.util import find_spec
+
     from sglang.srt.plugins.hook_registry import HookType
 
     prefix = "sglang.srt.layers.hyperconnection."
     ple = "sglang.srt.models.qwen4_exp.Qwen4ExpPLEGroupedNorm.forward"
-    return [
+    init_hooks = [
         (
             "sglang.srt.models.qwen4_exp.Qwen4ExpForConditionalGeneration.__init__",
             prepare_model,
             HookType.AFTER,
         ),
+    ]
+    if find_spec("sglang.srt.models.qwen4_exp_mtp") is not None:
+        init_hooks.append(
+            (
+                "sglang.srt.models.qwen4_exp_mtp.Qwen4ExpForCausalLMMTP.__init__",
+                prepare_model,
+                HookType.AFTER,
+            )
+        )
+    return [
+        *init_hooks,
         (ple, _ple_norm, HookType.AROUND),
         *[
             (prefix + target, hook, HookType.AROUND)

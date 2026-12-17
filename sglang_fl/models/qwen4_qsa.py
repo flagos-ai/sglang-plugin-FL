@@ -2,6 +2,7 @@
 """MUSA QSA dispatch and exact all-block selection for short contexts."""
 
 import torch
+
 from sglang_fl.dispatch import resolve_op
 
 
@@ -10,16 +11,18 @@ def _forward(original, self, hidden, positions, batch, metadata, *args, **kwargs
         return original(self, hidden, positions, batch, metadata, *args, **kwargs)
     previous_metadata = getattr(self, "_fl_current_metadata", None)
     self._fl_current_metadata = metadata
+    is_graph = bool(getattr(metadata, "is_cuda_graph", False))
     lengths = getattr(batch, "seq_lens_cpu", None)
+    # In MUSA Graph capture/replay, always run the general sparse QSA path
+    # (persistent MQA + Triton radix Top-512), which early-exits in <0.1 ms
+    # when seq_len <= 2048 and scales seamlessly to 4K / 16K / 64K / 256K
+    # without locking the graph to a <=2048 replay limit.
     self._fl_all_decode_blocks = (
-        lengths is not None
+        not is_graph
+        and lengths is not None
         and len(lengths) > 0
         and max(lengths) <= self.block_topk * self.compress_ratio
     )
-    # A graph freezes this CPU decision. Record its validity bound so replay
-    # cannot silently reuse the all-blocks path for a longer context.
-    if getattr(metadata, "is_cuda_graph", False) and self._fl_all_decode_blocks:
-        self._fl_graph_all_blocks_limit = self.block_topk * self.compress_ratio
     try:
         return original(self, hidden, positions, batch, metadata, *args, **kwargs)
     finally:
@@ -33,10 +36,10 @@ def _prefill(
     if not getattr(self, "_fl_qwen38", False) or max_row_keys is None:
         return original(self, q, keys, starts, ends, positions, lengths, max_row_keys)
     if max_row_keys > self.block_topk:
+        from sglang.srt.layers.attention.qsa.kernel import expand_qsa_block_indices
         from sglang.srt.layers.attention.qsa.qsa_indexer import (
             _qsa_prefill_row_chunk_size,
         )
-        from sglang.srt.layers.attention.qsa.kernel import expand_qsa_block_indices
 
         metadata = self._fl_current_metadata
         cache, pages, _, _ = metadata.get_decode_mqa_inputs(self.layer_id)
@@ -53,7 +56,7 @@ def _prefill(
         for start in range(0, q.shape[0], chunk):
             rows = slice(start, min(start + chunk, q.shape[0]))
             logits, visible = score(
-                q[rows],
+                q[rows, : self.index_n_heads, :],
                 cache,
                 pages,
                 request_ids[rows],
@@ -61,8 +64,15 @@ def _prefill(
                 sequence_lengths,
                 self.compress_ratio,
                 num_columns=max_row_keys,
+                min_scored_len=self.block_topk,
             )
-            blocks = select(logits, torch.zeros_like(visible), visible, self.block_topk)
+            blocks = select(
+                logits,
+                torch.zeros_like(visible),
+                visible,
+                self.block_topk,
+                unordered=True,
+            )
             output[rows] = expand_qsa_block_indices(
                 blocks,
                 positions[rows],
@@ -108,7 +118,7 @@ def _decode(
 
         requests = torch.arange(q.shape[0], dtype=torch.int32, device=q.device)
         logits, visible = resolve_op("qsa_mqa_paged")(
-            q,
+            q[:, : self.index_n_heads, :],
             cache,
             pages,
             requests,
@@ -116,9 +126,14 @@ def _decode(
             lengths,
             self.compress_ratio,
             num_columns=max_model_len,
+            min_scored_len=self.block_topk,
         )
         blocks = resolve_op("qwen4_qsa_topk")(
-            logits, torch.zeros_like(visible), visible, self.block_topk
+            logits,
+            torch.zeros_like(visible),
+            visible,
+            self.block_topk,
+            unordered=True,
         )
         if defer_expansion:
             return blocks
@@ -186,6 +201,64 @@ def _compress(
     )
 
 
+def _lookup_draft_indices(original, self, forward_batch, layer_id):
+    """An eager MTP step can prepare QSA metadata before DP pads its batch."""
+    from copy import copy
+
+    count = getattr(forward_batch, "_original_batch_size", None)
+    pools = forward_batch.req_pool_indices
+    if (
+        count is not None
+        and count < pools.numel()
+        and forward_batch.forward_mode.is_decode()
+        and getattr(forward_batch, "dp_padding_mode", None) is not None
+        and not getattr(self.forward_metadata, "is_cuda_graph", False)
+    ):
+        metadata = self.get_indexer_metadata(layer_id, forward_batch)
+        positions = metadata.decode_logical_positions
+        if positions is None:
+            positions = metadata.get_seqlens_expanded()
+        if positions.numel() == count:
+            forward_batch = copy(forward_batch)
+            forward_batch.req_pool_indices = pools[:count]
+    return original(self, forward_batch, layer_id)
+
+
+def _valid_indices(indices, metadata, batch, rows):
+    """Ignore only proven DP padding. Never silently clip real queries."""
+    ids = (
+        metadata.row_req_pool_indices
+        if metadata.is_cuda_graph
+        else metadata.token_to_batch_idx
+    )
+    count = ids.numel()
+    if ids.ndim == 1 and count == indices.shape[0] and count <= rows:
+        return indices
+    lengths = getattr(batch, "extend_seq_lens_cpu", None)
+    original = getattr(batch, "_original_batch_size", None)
+    # Draft metadata can precede DP alignment in prepare_mlp_sync_batch.
+    # Decode has one row per original request. Padding owns no KV slots.
+    if (
+        not metadata.is_cuda_graph
+        and ids.ndim == 1
+        and count < rows == indices.shape[0]
+    ):
+        if (
+            batch.forward_mode.is_extend_without_speculative()
+            and lengths is not None
+            and count == sum(int(x) for x in lengths)
+        ) or (
+            batch.forward_mode.is_decode()
+            and original == count
+            and getattr(batch, "dp_padding_mode", None) is not None
+        ):
+            return indices[:count]
+    raise ValueError(
+        f"QSA row mismatch: queries={rows}, indices={tuple(indices.shape)}, "
+        f"request_ids={tuple(ids.shape)}, mode={batch.forward_mode}, lengths={lengths}, original={original}"
+    )
+
+
 def _attention(
     original,
     self,
@@ -217,6 +290,34 @@ def _attention(
     value_cache = pool.layer_router.read(layer.layer_id).value().unsqueeze(1)
     metadata = self._resolve_metadata(forward_batch)
     indices = self._expand_block_indices(topk_indices, metadata)
+    query = q.reshape(-1, layer.tp_q_head_num, layer.head_dim)
+    num_rows = query.shape[0]
+    indices = _valid_indices(indices, metadata, forward_batch, num_rows)
+    valid_rows = indices.shape[0]
+    if not valid_rows:
+        return query.new_zeros((num_rows, layer.tp_q_head_num * layer.head_dim))
+    gate = kwargs["qsa_output_gate"]
+    if gate is not None:
+        gate = gate.reshape(-1, layer.tp_q_head_num, layer.head_dim)[:valid_rows]
+    forward_mode = getattr(forward_batch, "forward_mode", None)
+    prefill = (
+        not metadata.is_cuda_graph
+        and forward_mode is not None
+        and forward_mode.is_extend_without_speculative()
+        and forward_batch.seq_lens_cpu is not None
+        and forward_batch.extend_seq_lens_cpu is not None
+        and len(forward_batch.seq_lens_cpu) > 0
+    )
+    dense = None
+    if prefill:
+        from sglang_fl.dispatch import get_default_manager
+
+        manager = get_default_manager()
+        if manager.registry.snapshot().impls_by_op.get("qwen4_qsa_dense_varlen"):
+            dense = resolve_op("qwen4_qsa_dense_varlen")
+    union_attn = (
+        resolve_op("qsa_sparse_paged_prefill_union") if dense is not None else None
+    )
     if save_kv_cache:
         store(
             key_cache,
@@ -225,12 +326,108 @@ def _attention(
             k.view(-1, layer.tp_k_head_num, layer.head_dim),
             v.view(-1, layer.tp_v_head_num, layer.head_dim),
         )
-    query = q.reshape(-1, layer.tp_q_head_num, layer.head_dim)
-    num_rows = query.shape[0]
-    valid_rows = indices.shape[0]
-    gate = kwargs["qsa_output_gate"]
-    if gate is not None:
-        gate = gate.reshape(query.shape)[:valid_rows]
+    if prefill:
+        seq_lens = [int(x) for x in forward_batch.seq_lens_cpu]
+        ext_lens = [int(x) for x in forward_batch.extend_seq_lens_cpu]
+        max_seq = max(seq_lens)
+        if (
+            dense is not None
+            and max_seq <= min(2048, int(indices.shape[1]))
+            and seq_lens == ext_lens
+            and sum(ext_lens) == valid_rows
+        ):
+            cu = torch.zeros(len(ext_lens) + 1, dtype=torch.int32, device=query.device)
+            cu[1:] = torch.tensor(
+                ext_lens, dtype=torch.int32, device=query.device
+            ).cumsum(0)
+            k_in = k.view(-1, layer.tp_k_head_num, layer.head_dim)[
+                :valid_rows
+            ].contiguous()
+            v_in = v.view(-1, layer.tp_v_head_num, layer.head_dim)[
+                :valid_rows
+            ].contiguous()
+            output = dense(
+                query[:valid_rows].contiguous(),
+                k_in,
+                v_in,
+                cu,
+                cu,
+                max_seq,
+                max_seq,
+                softmax_scale=layer.scaling,
+                causal=True,
+            )
+            if gate is not None:
+                output = output * torch.sigmoid(gate.float()).to(output.dtype)
+            return self._pad_extend_output(output, num_rows)
+        if (
+            dense is not None
+            and sum(ext_lens) == valid_rows
+            and union_attn is not None
+            and len(seq_lens) == len(ext_lens)
+            and int(indices.shape[1]) >= 2048
+            and all(s >= e > 0 for s, e in zip(seq_lens, ext_lens))
+        ):
+            token_table = metadata.token_slot_table
+            output = torch.empty_like(query[:valid_rows])
+            k_flat = k.view(-1, layer.tp_k_head_num, layer.head_dim)[:valid_rows]
+            v_flat = v.view(-1, layer.tp_v_head_num, layer.head_dim)[:valid_rows]
+            row_start = 0
+            for req_i, (s_len, e_len) in enumerate(zip(seq_lens, ext_lens)):
+                prefix_len = s_len - e_len
+                row_end = row_start + e_len
+                if prefix_len == 0:
+                    dense_end = min(e_len, 2048)
+                    cu = torch.tensor(
+                        [0, dense_end], dtype=torch.int32, device=query.device
+                    )
+                    dense_out = dense(
+                        query[row_start : row_start + dense_end].contiguous(),
+                        k_flat[row_start : row_start + dense_end].contiguous(),
+                        v_flat[row_start : row_start + dense_end].contiguous(),
+                        cu,
+                        cu,
+                        dense_end,
+                        dense_end,
+                        softmax_scale=layer.scaling,
+                        causal=True,
+                    )
+                    if gate is not None:
+                        dense_out = dense_out * torch.sigmoid(
+                            gate[row_start : row_start + dense_end].float()
+                        ).to(dense_out.dtype)
+                    output[row_start : row_start + dense_end] = dense_out
+                    if e_len > dense_end:
+                        s0 = row_start + dense_end
+                        union_attn(
+                            query[s0:row_end],
+                            key_cache,
+                            value_cache,
+                            indices[s0:row_end],
+                            token_table,
+                            req_i,
+                            dense_end,
+                            s_len,
+                            softmax_scale=layer.scaling,
+                            out=output[s0:row_end],
+                            gate=(gate[s0:row_end] if gate is not None else None),
+                        )
+                else:
+                    union_attn(
+                        query[row_start:row_end],
+                        key_cache,
+                        value_cache,
+                        indices[row_start:row_end],
+                        token_table,
+                        req_i,
+                        prefix_len,
+                        s_len,
+                        softmax_scale=layer.scaling,
+                        out=output[row_start:row_end],
+                        gate=(gate[row_start:row_end] if gate is not None else None),
+                    )
+                row_start = row_end
+            return self._pad_extend_output(output, num_rows)
     if metadata.is_cuda_graph:
         # Decode graph metadata carries a dummy token table. The framework
         # updates the request-pool indices and full table before each replay.
@@ -239,6 +436,68 @@ def _attention(
     else:
         token_table = metadata.token_slot_table
         request_ids = metadata.token_to_batch_idx
+    split_workspace = None
+    if int(indices.shape[1]) >= 256 and 1 <= valid_rows <= 256:
+        num_splits = 16
+        hq = query.shape[1]
+        hd = query.shape[2]
+        if metadata.is_cuda_graph:
+            # Allocate inside the active graph pool so each captured graph owns
+            # its own static workspace addresses with zero replay overhead.
+            split_workspace = (
+                torch.empty(
+                    (valid_rows, hq, num_splits, hd),
+                    dtype=torch.float32,
+                    device=query.device,
+                ),
+                torch.empty(
+                    (valid_rows, hq, num_splits),
+                    dtype=torch.float32,
+                    device=query.device,
+                ),
+                torch.empty(
+                    (valid_rows, hq, num_splits),
+                    dtype=torch.float32,
+                    device=query.device,
+                ),
+            )
+        else:
+            ws = getattr(self, "_fl_qsa_split_ws", None)
+            if (
+                ws is None
+                or ws[0].shape[0] < valid_rows
+                or ws[0].shape[1] != hq
+                or ws[0].shape[2] != num_splits
+                or ws[0].shape[3] != hd
+                or ws[0].device != query.device
+            ):
+                cap = max(256, valid_rows)
+                ws = (
+                    torch.empty(
+                        (cap, hq, num_splits, hd),
+                        dtype=torch.float32,
+                        device=query.device,
+                    ),
+                    torch.empty(
+                        (cap, hq, num_splits),
+                        dtype=torch.float32,
+                        device=query.device,
+                    ),
+                    torch.empty(
+                        (cap, hq, num_splits),
+                        dtype=torch.float32,
+                        device=query.device,
+                    ),
+                )
+                self._fl_qsa_split_ws = ws
+            split_workspace = (
+                ws[0][:valid_rows],
+                ws[1][:valid_rows],
+                ws[2][:valid_rows],
+            )
+    attn_kwargs = {"gate": gate}
+    if split_workspace is not None:
+        attn_kwargs["split_workspace"] = split_workspace
     output = attention(
         query[:valid_rows],
         key_cache,
@@ -247,7 +506,7 @@ def _attention(
         token_table,
         request_ids,
         layer.scaling,
-        gate=gate,
+        **attn_kwargs,
     )
     return self._pad_extend_output(output, num_rows)
 
@@ -271,6 +530,9 @@ def hooks():
     backend = (
         "sglang.srt.layers.attention.qwen_sparse_attn_backend.QwenSparseAttnBackend."
     )
+    targets.append(
+        (backend + "lookup_mtp_sparse_indices", _lookup_draft_indices, HookType.AROUND)
+    )
     targets.extend(
         (backend + name, _attention, HookType.AROUND)
         for name in ("forward_extend", "forward_decode")
@@ -292,6 +554,15 @@ def _self_attention(
     hidden_states: torch.Tensor,
     forward_batch: object,
 ) -> torch.Tensor:
+    # With DP attention a peer may have no verification rows. There is no
+    # local QKV work on this attention-TP group. The layer must still join
+    # the shared MoE collectives after the attention sublayer.
+    if (
+        getattr(self, "_fl_qwen38", False)
+        and forward_batch.attn_cp_metadata is None
+        and hidden_states.shape[0] == 0
+    ):
+        return torch.empty_like(hidden_states)
     from sglang.srt.models import qwen4_exp as model
 
     if (

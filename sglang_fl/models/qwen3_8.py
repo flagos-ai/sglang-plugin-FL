@@ -21,6 +21,9 @@ def register_hooks():
     if find_spec("sglang.srt.models.qwen4_exp") is None:
         return
     from sglang.srt.plugins.hook_registry import HookRegistry
+
+    from sglang_fl.dispatch.backends.vendor.mthreads import qwen38
+
     from . import (
         gdn_norm,
         qwen4_communication,
@@ -36,6 +39,7 @@ def register_hooks():
         + qwen4_qsa_rope.hooks()
         + qwen4_metadata.hooks()
         + qwen4_communication.hooks()
+        + qwen38.hooks()
     )
     from sglang.kernels.fused_op import BaseFusedOp
 
