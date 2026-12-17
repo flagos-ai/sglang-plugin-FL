@@ -31,6 +31,7 @@ sglang_fl = "sglang_fl:activate_platform"
 
 [project.entry-points."sglang.srt.plugins"]
 sglang_fl = "sglang_fl:load_plugin"
+sglang_fl_ocr = "sglang_fl:load_plugin"
 
 [tool.setuptools.packages.find]
 include = ["sglang_fl*"]

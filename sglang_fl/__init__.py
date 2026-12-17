@@ -301,6 +301,21 @@ def _make_dispatch_hook(config: dict = None):
     if blacklist:
         logger.info(f"OOT dispatch blacklist: {blacklist}")
 
+    # Under PlatformFL the upstream OOT dispatch key is "oot", so calling
+    # original_fn(self) skips forward_musa and selects forward_native. For
+    # excluded ops, retain the optimized implementation in Moore's SGLang.
+    from sglang_fl.utils import get_device_info
+
+    device_info = get_device_info()
+    is_musa = device_info is not None and device_info.device_type == "musa"
+
+    def native_fallback(self, original_fn):
+        if is_musa:
+            forward_musa = getattr(self, "forward_musa", None)
+            if forward_musa is not None:
+                return forward_musa
+        return original_fn(self)
+
     # Map SGLang op classes to their bridge functions (via MRO inheritance)
     _BRIDGE_MAP = {
         SiluAndMul: silu_and_mul_bridge,
@@ -330,9 +345,9 @@ def _make_dispatch_hook(config: dict = None):
 
         # P1: Whitelist/blacklist gate
         if whitelist and op_name not in whitelist:
-            return original_fn(self)
+            return native_fallback(self, original_fn)
         if blacklist and op_name in blacklist:
-            return original_fn(self)
+            return native_fallback(self, original_fn)
 
         # Find bridge function for this op (supports subclasses via MRO)
         bridge_fn = _find_bridge(op_cls)
@@ -340,7 +355,7 @@ def _make_dispatch_hook(config: dict = None):
             # No bridge registered: return forward_cuda directly to bypass dispatch_forward.
             # This allows unregistered OOT ops (e.g., MoE before bridge is added) to use
             # their native CUDA implementation instead of falling into forward_native.
-            result = self.forward_cuda
+            result = native_fallback(self, original_fn) if is_musa else self.forward_cuda
             self._fl_cached_fn = result
             return result
 
@@ -789,11 +804,22 @@ def load_plugin():
     else:
         logger.info("Layer 2 (Fused Ops) disabled (SGLANG_FL_OOT_ENABLED=0)")
 
-    # 4. Communicator hooks (CommunicatorFL with FlagCX/torch.distributed)
-    _setup_communicator_hooks()
+    # 4. Keep the native communicator when testing MUSA graph capture.
+    if _parse_bool(os.environ.get("SGLANG_FL_COMM_HOOKS", "1"), default=True):
+        _setup_communicator_hooks()
 
     # 5. Vendor-specific patches — final overlay on top of all sglang_fl layers
     _apply_vendor_patches()
+
+    ocr_profile = os.environ.get("SGLANG_FL_OCR_ATEN_PROFILE")
+    if ocr_profile in {"f2", "f3"}:
+        from sglang_fl.dispatch.bridge.unlimited_ocr import register
+
+        register()
+    if ocr_profile == "f3":
+        from sglang_fl.dispatch.bridge.unlimited_ocr import register_f3
+
+        register_f3()
 
     # 6. FlagCX PD-disaggregation transfer backend. the FlagCX connector itself is
     #    imported lazily, when the user actually selects this backend.
