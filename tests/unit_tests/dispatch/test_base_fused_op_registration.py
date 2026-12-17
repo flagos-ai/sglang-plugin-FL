@@ -110,3 +110,35 @@ def test_base_fused_op_resolver_handles_subclass_imported_after_setup(
     op = LateImportedOp()
     resolved = resolve_hook(lambda _self: op.forward_native, op)
     assert resolved(41) == 42
+    if hasattr(BaseFusedOp, "_forward_oot"):
+        # 1.0 guards the saved method by looking up its name on the module.
+        assert getattr(op, resolved.__name__) == resolved
+
+
+def test_nvidia_keeps_subclass_cuda_override(monkeypatch):
+    from types import SimpleNamespace
+
+    fused_op = pytest.importorskip("sglang.kernels.fused_op")
+    from sglang.srt import platforms
+
+    platform = SimpleNamespace(vendor_name="nvidia", get_dispatch_key_name=lambda: "cuda")
+    monkeypatch.setattr(platforms, "current_platform", platform)
+    monkeypatch.setattr(fused_op.BaseFusedOp, "_oot_forward_registry", {})
+
+    class Parent(fused_op.BaseFusedOp):
+        def forward_native(self, x):
+            return x
+
+    class Custom(Parent):
+        def forward_cuda(self, x, offset):
+            return x + offset
+
+    monkeypatch.setattr(sglang_fl, "_get_bridge_map", lambda: {Parent: lambda self, x: x})
+    sglang_fl._register_base_fused_op_forwards({})
+    assert Custom not in fused_op.BaseFusedOp._oot_forward_registry["cuda"]
+    resolve = sglang_fl._make_base_fused_resolve_hook({})
+
+    class Late(Custom):
+        pass
+
+    assert resolve(lambda op: op.forward_cuda, Late())(40, 2) == 42

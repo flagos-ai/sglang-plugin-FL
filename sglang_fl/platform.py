@@ -100,6 +100,21 @@ class PlatformFL(SRTPlatform):
         self.device_name = self._device_type
         self.device_type = self._device_type
 
+        # SGLang 1.0 reads this declaration instead of the 0.5.x support_*
+        # methods. A CUDA device string alone does not imply NVIDIA kernels.
+        if hasattr(SRTPlatform, "capabilities"):
+            if self._vendor_name == "nvidia" and self._device_type == "cuda":
+                from sglang.srt.platforms.cuda import CudaSRTPlatform
+
+                self.capabilities = CudaSRTPlatform.capabilities
+            else:
+                from sglang.srt.platforms.interface import PlatformCapabilities
+
+                self.capabilities = PlatformCapabilities(
+                    graph_capture=self.support_cuda_graph(),
+                    piecewise_graph=self.support_piecewise_cuda_graph(),
+                )
+
         # Resolve distributed backend
         self._dist_backend = self._resolve_dist_backend()
 
@@ -204,6 +219,9 @@ class PlatformFL(SRTPlatform):
 
     def get_current_memory_usage(self, device: Optional[torch.device] = None) -> float:
         """Get current peak memory usage in bytes."""
+        if self._vendor_name == "nvidia":
+            # A query must not discard the peak that the caller is measuring.
+            return float(torch.cuda.max_memory_allocated(device))
         if self._info.torch_device_fn is None:
             return 0.0
         self._info.torch_device_fn.empty_cache()
@@ -214,7 +232,7 @@ class PlatformFL(SRTPlatform):
     # Planned methods (provide implementations for future core migration)
     # ------------------------------------------------------------------
 
-    def get_device(self, local_rank: int) -> torch.device:
+    def get_device(self, device_id: int = 0) -> torch.device:
         # SGLang's ``utils.common.get_device()`` (no device id) falls back to
         # ``current_platform.get_device(None)`` and expects a device-type
         # *string* ("txda"); ServerArgs then calls ``.split(":")`` on it. This
@@ -222,16 +240,30 @@ class PlatformFL(SRTPlatform):
         # ``python -m sglang.bench_offline_throughput``). Temporary,
         # tsingmicro-only fix; every other vendor and every rank-based call
         # keep returning a torch.device.
-        if local_rank is None and self._vendor_name == "tsingmicro":
+        if device_id is None and self._vendor_name == "tsingmicro":
             return self._device_type
-        return torch.device(self._device_type, local_rank)
+        return torch.device(self._device_type, device_id)
 
     def set_device(self, device: torch.device) -> None:
         if self._info.torch_device_fn is not None:
             self._info.torch_device_fn.set_device(device)
 
     def get_device_name(self, device_id: int = 0) -> str:
+        if self._vendor_name == "nvidia":
+            return torch.cuda.get_device_name(device_id)
         return self._device_type
+
+    def get_device_uuid(self, device_id: int = 0) -> str:
+        if self._vendor_name == "nvidia":
+            return str(torch.cuda.get_device_properties(device_id).uuid)
+        return super().get_device_uuid(device_id)
+
+    def reindex_device_id(self, device_id: int):
+        if self._vendor_name == "nvidia":
+            from sglang.srt.platforms.cuda import CudaDeviceMixin
+
+            return CudaDeviceMixin.reindex_device_id(self, device_id)
+        return super().reindex_device_id(device_id)
 
     def get_device_capability(self, device_id: int = 0) -> Optional[DeviceCapability]:
         if self._device_type == "cuda":
@@ -313,6 +345,12 @@ class PlatformFL(SRTPlatform):
         from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
 
         return MHATokenToKVPool
+
+    def get_kv_pool_cls(self, *, kind: str) -> type | None:
+        # In 1.0 None retains the configurator's layout-specific pool (e.g.
+        # PageMajorMHATokenToKVPool) and its separate Ascend construction
+        # path. The legacy hooks remain available to older vendor images.
+        return None
 
     def get_mla_kv_pool_cls(self) -> type:
         if self._device_type == "npu":

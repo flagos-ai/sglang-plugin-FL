@@ -101,8 +101,13 @@ def test_non_nvidia_piecewise_backend_remains_unsupported(
     platform = _platform(vendor, device_type)
 
     assert platform.support_piecewise_cuda_graph() is False
-    with pytest.raises(NotImplementedError):
-        platform.get_piecewise_backend_cls()
+    # SGLang 1.0 expresses "no platform backend" as None; older releases
+    # signal the same result by raising NotImplementedError.
+    if hasattr(PlatformFL, "capabilities"):
+        assert platform.get_piecewise_backend_cls() is None
+    else:
+        with pytest.raises(NotImplementedError):
+            platform.get_piecewise_backend_cls()
 
 
 def test_ascend_uses_npu_fused_op_fallback_key() -> None:
