@@ -11,6 +11,14 @@ python3 -m pip install \
 python3 .github/scripts/nvidia/verify_environment.py \
     --require-gpu --require-ci --min-gpus 4
 echo "=== Installation complete ==="
-python3 -c "import sglang_fl; print(f'sglang_fl {sglang_fl.__name__} loaded')"
+git rev-parse HEAD
+python3 - <<'PY'
+import pathlib
+import sglang
+import sglang_fl
+
+print("Loaded", sglang.__file__, sglang_fl.__file__)
+assert pathlib.Path(sglang_fl.__file__).resolve().parent == pathlib.Path.cwd() / "sglang_fl"
+PY
 echo "=== Checking two-rank native FlagCX all-reduce ==="
 timeout 180s torchrun --standalone --nproc-per-node=2 /usr/local/bin/sglang-fl-flagcx-smoke.py

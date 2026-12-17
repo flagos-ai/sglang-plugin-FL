@@ -121,7 +121,9 @@ def test_nvidia_keeps_subclass_cuda_override(monkeypatch):
     fused_op = pytest.importorskip("sglang.kernels.fused_op")
     from sglang.srt import platforms
 
-    platform = SimpleNamespace(vendor_name="nvidia", get_dispatch_key_name=lambda: "cuda")
+    platform = SimpleNamespace(
+        vendor_name="nvidia", get_dispatch_key_name=lambda: "cuda"
+    )
     monkeypatch.setattr(platforms, "current_platform", platform)
     monkeypatch.setattr(fused_op.BaseFusedOp, "_oot_forward_registry", {})
 
@@ -133,7 +135,9 @@ def test_nvidia_keeps_subclass_cuda_override(monkeypatch):
         def forward_cuda(self, x, offset):
             return x + offset
 
-    monkeypatch.setattr(sglang_fl, "_get_bridge_map", lambda: {Parent: lambda self, x: x})
+    monkeypatch.setattr(
+        sglang_fl, "_get_bridge_map", lambda: {Parent: lambda self, x: x}
+    )
     sglang_fl._register_base_fused_op_forwards({})
     assert Custom not in fused_op.BaseFusedOp._oot_forward_registry["cuda"]
     resolve = sglang_fl._make_base_fused_resolve_hook({})

@@ -7,6 +7,7 @@ import argparse
 import importlib
 import json
 import platform
+import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -15,6 +16,7 @@ from packaging.specifiers import SpecifierSet
 
 FLAGGEMS_REVISION = "3d8fd1287ebed3259b9f752667cb6778c23993b5"
 FLAGTREE_REVISION = "c6dac326cb4955ef4f5e5ed6065aa5cca2ea23c0"
+FLAGCX_REVISION = "5420beeddea4b83802fa01dab5c0f861c54b2400"
 EXPECTED_RUNTIME_DISTRIBUTIONS = {
     "sglang": "==1.0.0",
     "torch": "==2.14.1+cu130",
@@ -73,6 +75,16 @@ def verify(
     if platform.machine() == "x86_64":
         _require_distribution("sgl-fa3", "==0.1.0")
     if require_ci:
+        root = Path("/opt/FlagCX")
+        revision = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+        ).strip()
+        if (
+            revision != FLAGCX_REVISION
+            or not (root / "build/lib/libflagcx.so").is_file()
+        ):
+            raise RuntimeError(f"Expected a native FlagCX build at {FLAGCX_REVISION}")
+        print(f"[cuda-env] FlagCX={revision} path={root}")
         for name, expected in EXPECTED_CI_DISTRIBUTIONS.items():
             _require_distribution(name, expected)
 
@@ -99,6 +111,7 @@ def verify(
         "2.14.1 requires triton~=3.8.0. This metadata constraint is NOT satisfied."
     )
 
+    print(f"[cuda-env] triton={triton.__version__} path={triton.__file__}")
     torch = importlib.import_module("torch")
     if torch.version.cuda != "13.0":
         raise RuntimeError(f"PyTorch must use CUDA 13.0, found {torch.version.cuda}")

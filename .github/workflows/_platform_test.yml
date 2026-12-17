@@ -116,6 +116,12 @@ jobs:
             --platform ${{ inputs.platform }} \
             --ci-stage ${{ inputs.ci_stage }}
 
+      - name: Require the NVIDIA concurrent matrix
+        if: inputs.platform == 'nvidia' && inputs.run_e2e
+        env:
+          MATRIX: ${{ steps.matrix.outputs.e2e }}
+        run: python .github/scripts/nvidia/acceptance.py matrix
+
   # Unit + functional tests in one job (GPU runner required): unit tests
   # (pure-logic) run first, then component-level GPU tests. One container
   # startup and one project install instead of two.
@@ -147,6 +153,7 @@ jobs:
       platform: ${{ inputs.platform }}
       branch: ${{ inputs.branch }}
       task: ${{ matrix.test.task }}
+      run_nvidia_examples: ${{ inputs.platform == 'nvidia' && matrix.test.task == 'concurrent' }}
       device: ${{ matrix.test.device }}
       cases: ${{ matrix.test.cases }}
       ci_image: ${{ fromJson(needs.setup.outputs.config).ci_image }}
@@ -156,7 +163,7 @@ jobs:
       test_driver: ${{ fromJson(needs.setup.outputs.config).test_driver || 'tests/run.py' }}
       test_artifact_path: ${{ fromJson(needs.setup.outputs.config).test_artifact_path || '' }}
       test_artifact_required: ${{ fromJson(needs.setup.outputs.config).test_artifact_required || false }}
-      timeout: ${{ fromJson(needs.setup.outputs.config).test_timeout || (inputs.platform == 'musa' && 180 || inputs.platform == 'ascend' && 120 || inputs.platform == 'hygon' && 120 || matrix.test.timeout || 60) }}
+      timeout: ${{ fromJson(needs.setup.outputs.config).test_timeout || (inputs.platform == 'nvidia' && matrix.test.task == 'concurrent' && 240 || inputs.platform == 'musa' && 180 || inputs.platform == 'ascend' && 120 || inputs.platform == 'hygon' && 120 || matrix.test.timeout || 60) }}
       ci_stage: ${{ inputs.ci_stage }}
 
   benchmark:
@@ -184,7 +191,7 @@ jobs:
       platform: ${{ inputs.platform }}
       status: >-
         ${{ (needs.functional.result == 'success' &&
-             (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') &&
+             (needs.e2e.result == 'success' || (needs.e2e.result == 'skipped' && (inputs.platform != 'nvidia' || !inputs.run_e2e))) &&
              (needs.benchmark.result == 'success' || needs.benchmark.result == 'skipped'))
             && 'success'
             || (needs.functional.result == 'cancelled' ||
