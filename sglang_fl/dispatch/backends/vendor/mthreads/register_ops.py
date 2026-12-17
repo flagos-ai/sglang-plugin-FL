@@ -124,4 +124,21 @@ def register_builtins(registry) -> None:
         ),
     ]
 
+    # Only register a real vendor API. The sparse path remains available
+    # even when this optional acceleration library is absent.
+    try:
+        from mate import flash_attn_varlen_func
+    except ImportError:
+        flash_attn_varlen_func = None
+    if callable(flash_attn_varlen_func):
+        impls.append(
+            OpImpl(
+                op_name="qwen4_qsa_dense_varlen",
+                impl_id="vendor.musa",
+                kind=BackendImplKind.VENDOR,
+                fn=_bind_is_available(flash_attn_varlen_func, is_avail),
+                vendor="mthreads",
+                priority=BackendPriority.VENDOR,
+            )
+        )
     registry.register_many(impls)
