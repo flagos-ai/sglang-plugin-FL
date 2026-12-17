@@ -419,7 +419,17 @@ def _make_base_fused_resolve_hook(config: dict = None):
                     self._resolved_oot_forward = bridge_fn
                     return self._forward_oot
                 return bridge_fn.__get__(self, op_cls)
-        return original_fn(self)
+        method = original_fn(self)
+        # The 1.0 OOT path bypasses backend priority. Mamba prefill only
+        # provides Triton, and its forward_native is a raising stub.
+        if (
+            preserve_cuda_overrides
+            and getattr(op_cls, "op", None) == "mamba.causal_conv1d_fn"
+            and method == self.forward_native
+            and callable(getattr(self, "forward_triton", None))
+        ):
+            return self.forward_triton
+        return method
 
     return _resolve
 

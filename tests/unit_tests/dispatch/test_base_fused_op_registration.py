@@ -146,3 +146,30 @@ def test_nvidia_keeps_subclass_cuda_override(monkeypatch):
         pass
 
     assert resolve(lambda op: op.forward_cuda, Late())(40, 2) == 42
+
+
+@pytest.mark.parametrize("vendor", ["nvidia", "other"])
+def test_mamba_prefill_retains_triton_on_nvidia(monkeypatch, vendor):
+    from types import SimpleNamespace
+
+    platforms = pytest.importorskip("sglang.srt.platforms")
+    monkeypatch.setattr(platforms, "current_platform", SimpleNamespace(vendor_name=vendor))
+    monkeypatch.setattr(sglang_fl, "_get_bridge_map", dict)
+
+    class Conv:
+        op = "mamba.causal_conv1d_fn"
+
+        def forward_native(self):
+            raise NotImplementedError
+
+        def forward_triton(self):
+            return "triton"
+
+        def forward_cuda(self):
+            return "cuda"
+
+    op = Conv()
+    resolve = sglang_fl._make_base_fused_resolve_hook({})
+    expected = op.forward_triton if vendor == "nvidia" else op.forward_native
+    assert resolve(lambda op: op.forward_native, op) == expected
+    assert resolve(lambda op: op.forward_cuda, op) == op.forward_cuda

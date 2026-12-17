@@ -311,6 +311,10 @@ class FlagCXCommunicator:
             f"FlagCX communicator on {self.device}, but tensor on {input_.device}"
         )
         out = self._flagcx_all_reduce(input_)
+        # Record a real caller collective, excluding the constructor warm-up.
+        from sglang_fl.dispatch.logger_manager import log_exec
+
+        log_exec("all_reduce", "flagcx")
         # Copy result back to input (in-place semantics expected by SGLang)
         input_.copy_(out)
         return input_

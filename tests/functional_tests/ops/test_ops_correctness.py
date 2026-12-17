@@ -80,6 +80,8 @@ def _maybe_skip_unavailable(exc: RuntimeError, op_name: str) -> None:
 
 
 def _skip_optional_kernel(exc: Exception, op_name: str) -> None:
+    if os.environ.get("FL_TEST_PLATFORM") == "nvidia" and "gated_delta_rule" in op_name:
+        raise exc
     pytest.skip(f"{op_name} kernel unavailable in this environment: {exc}")
 
 
@@ -316,6 +318,24 @@ def test_fused_moe_output_contract(device, monkeypatch) -> None:
     _assert_tensor_finite(output.hidden_states, (num_tokens, hidden_size))
 
 
+@pytest.fixture
+def native_fla(device, monkeypatch):
+    # Direct call_op tests bypass the plugin loader that captures these
+    # functions in production. Supply the same originals without rebinding
+    # the upstream modules or affecting other backends.
+    if os.environ.get("FL_TEST_PLATFORM") == "nvidia":
+        from sglang.kernels.ops.attention.fla import chunk, fused_recurrent
+        from sglang_fl.dispatch import fla_patch
+
+        for module, name in (
+            (chunk, "chunk_gated_delta_rule"),
+            (fused_recurrent, "fused_recurrent_gated_delta_rule"),
+            (fused_recurrent, "fused_recurrent_gated_delta_rule_packed_decode"),
+        ):
+            if fla_patch.get_original(name) is None:
+                monkeypatch.setitem(fla_patch._originals, name, getattr(module, name))
+
+
 def _make_fla_inputs(device, dtype: torch.dtype = torch.float16):
     batch, seq_len, num_heads, key_dim, value_dim = 1, 4, 2, 16, 16
     q = torch.randn(batch, seq_len, num_heads, key_dim, device=device, dtype=dtype) * 0.1
@@ -327,7 +347,7 @@ def _make_fla_inputs(device, dtype: torch.dtype = torch.float16):
     return q, k, v, g, beta, scale
 
 
-def test_fla_chunk_gated_delta_rule_contract(device) -> None:
+def test_fla_chunk_gated_delta_rule_contract(device, native_fla) -> None:
     """Check chunk GDN with an explicit state pool and slot indices."""
     q, k, v, g, beta, scale = _make_fla_inputs(device)
     initial_state = torch.zeros(
@@ -355,10 +375,6 @@ def test_fla_chunk_gated_delta_rule_contract(device) -> None:
             initial_state_indices=initial_state_indices,
             head_first=False,
         )
-    except RuntimeError as exc:
-        if "No available implementation" in str(exc):
-            _maybe_skip_unavailable(exc, "chunk_gated_delta_rule")
-        _skip_optional_kernel(exc, "chunk_gated_delta_rule")
     except Exception as exc:
         _skip_optional_kernel(exc, "chunk_gated_delta_rule")
 
@@ -367,7 +383,7 @@ def test_fla_chunk_gated_delta_rule_contract(device) -> None:
         _assert_tensor_finite(final_state)
 
 
-def test_fla_fused_recurrent_gated_delta_rule_contract(device) -> None:
+def test_fla_fused_recurrent_gated_delta_rule_contract(device, native_fla) -> None:
     """Check FLA fused_recurrent_gated_delta_rule returns valid output tensors."""
     q, k, v, g, beta, scale = _make_fla_inputs(device)
 
@@ -382,10 +398,6 @@ def test_fla_fused_recurrent_gated_delta_rule_contract(device) -> None:
             scale,
             output_final_state=True,
         )
-    except RuntimeError as exc:
-        if "No available implementation" in str(exc):
-            _maybe_skip_unavailable(exc, "fused_recurrent_gated_delta_rule")
-        _skip_optional_kernel(exc, "fused_recurrent_gated_delta_rule")
     except Exception as exc:
         _skip_optional_kernel(exc, "fused_recurrent_gated_delta_rule")
 
@@ -394,7 +406,7 @@ def test_fla_fused_recurrent_gated_delta_rule_contract(device) -> None:
         _assert_tensor_finite(final_state)
 
 
-def test_fla_packed_decode_contract(device) -> None:
+def test_fla_packed_decode_contract(device, native_fla) -> None:
     """Check FLA packed decode dispatch returns valid output/state tensors."""
     batch, num_heads, key_dim, value_dim = 2, 2, 16, 16
     dtype = torch.float16
@@ -415,7 +427,7 @@ def test_fla_packed_decode_contract(device) -> None:
     initial_state = torch.randn(
         batch, num_heads, value_dim, key_dim, device=device, dtype=dtype
     )
-    out = torch.empty(batch, num_heads, value_dim, device=device, dtype=dtype)
+    out = torch.empty(batch, 1, num_heads, value_dim, device=device, dtype=dtype)
     ssm_state_indices = torch.arange(batch, device=device, dtype=torch.int32)
 
     try:
@@ -431,14 +443,10 @@ def test_fla_packed_decode_contract(device) -> None:
             out,
             ssm_state_indices,
         )
-    except RuntimeError as exc:
-        if "No available implementation" in str(exc):
-            _maybe_skip_unavailable(exc, "fused_recurrent_gated_delta_rule_packed_decode")
-        _skip_optional_kernel(exc, "fused_recurrent_gated_delta_rule_packed_decode")
     except Exception as exc:
         _skip_optional_kernel(exc, "fused_recurrent_gated_delta_rule_packed_decode")
 
-    _assert_tensor_finite(output)
-    _assert_tensor_finite(final_state)
+    _assert_tensor_finite(output, tuple(out.shape))
+    _assert_tensor_finite(final_state, tuple(initial_state.shape))
 
 

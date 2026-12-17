@@ -317,7 +317,9 @@ def test_nvidia_config_has_only_required_flaggems_safety_fallbacks() -> None:
         "index_put_",
         "_index_put_impl_",
         "count_nonzero",
+        "index_fill_",
         "mm",
+        "linear",
     ]
 
 
@@ -327,7 +329,7 @@ def test_nvidia_config_keeps_sensitive_fused_ops_native() -> None:
     config = load_platform_config("nvidia")
 
     assert config is not None
-    assert config.get("oot_blacklist") == ["TopK"]
+    assert config.get("oot_blacklist") == ["TopK", "RotaryEmbedding", "RMSNorm"]
 
 
 def test_env_blacklist_overrides_yaml_flagos_blacklist(

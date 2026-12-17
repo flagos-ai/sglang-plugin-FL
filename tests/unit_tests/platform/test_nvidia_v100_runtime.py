@@ -28,6 +28,8 @@ def test_cuda_capabilities_do_not_leak_to_cuda_alias(monkeypatch):
 
     cuda = platform_for(monkeypatch, "nvidia", "cuda")
     alias = platform_for(monkeypatch, "metax", "cuda")
+    assert cuda.support_mamba_cache_extra_buffer()
+    assert not alias.support_mamba_cache_extra_buffer()
     assert cuda.capabilities == CudaSRTPlatform.capabilities
     assert alias.capabilities.graph_capture
     assert not alias.capabilities.supports_pynccl

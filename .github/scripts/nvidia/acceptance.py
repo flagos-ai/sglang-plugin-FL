@@ -31,9 +31,8 @@ def check_matrix(matrix):
 
 
 def check_log(text, *, concurrent=False):
-    for marker in ("FlagGems enable", "FlagCX communicator initialized:"):
-        if marker not in text:
-            raise ValueError(f"Missing evidence: {marker}")
+    if "FlagGems enable" not in text:
+        raise ValueError("Missing FlagGems activation")
     if re.search(
         r"Traceback \(most recent call last\)|resource_tracker:|CommunicatorFL creation failed|backend=torch.distributed|FlagCX communicator (creation|init) failed",
         text,
@@ -77,8 +76,10 @@ def execute(name, command, *, env=None, concurrent=False, example=False):
     # Serving has its own captured server log and dispatch assertions.
     if example or concurrent or name.startswith("inference-"):
         check_log(text, concurrent=concurrent or name.endswith("_concurrent"))
-        if "[OOT-DISPATCH]" not in dispatch.read_text(errors="replace"):
-            raise ValueError(f"{name}: no fused-op dispatch")
+        proof = dispatch.read_text(errors="replace")
+        for marker in ("[OOT-DISPATCH]", "[EXEC] all_reduce \u2192 flagcx"):
+            if marker not in proof:
+                raise ValueError(f"{name}: missing execution evidence for {marker}")
     if (
         example
         and name.endswith("_offline_inference")

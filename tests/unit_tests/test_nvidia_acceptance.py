@@ -36,7 +36,7 @@ def test_a100_matrix(stage):
         LOG.replace("16 req", "15 req"),
         LOG.replace("mixed", "text"),
         LOG.replace("FlagGems enable", ""),
-        LOG.replace("FlagCX", "NCCL"),
+        LOG + "FlagCX communicator init failed",
         LOG + "Traceback (most recent call last):",
         LOG + "backend=torch.distributed",
         LOG + "resource_tracker: leaked shared memory",
