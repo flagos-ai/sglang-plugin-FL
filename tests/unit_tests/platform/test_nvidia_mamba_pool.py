@@ -12,20 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Chunked MambaPool.copy_from on NVIDIA (issue #209, backport of sglang#47984).
+# NVIDIA MambaPool temporal-copy contract, now owned by upstream SGLang.
 
 from types import SimpleNamespace
 
 import pytest
 
 torch = pytest.importorskip("torch")
-
-from sglang_fl.dispatch.backends.vendor.nvidia.patches import (  # noqa: E402
-    mamba_pool as mamba_pool_patch,
-)
-from sglang_fl.dispatch.backends.vendor.nvidia.patches.mamba_pool import (  # noqa: E402
-    chunked_copy_from,
-)
+memory_pool = pytest.importorskip("sglang.srt.mem_cache.memory_pool")
+MambaPool = memory_pool.MambaPool
 
 # Small pool: 3 layers x 12 slots x (4, 5, 6) fp32 -> one slot = 1440 B.
 LAYERS, SLOTS, STATE = 3, 12, (4, 5, 6)
@@ -43,7 +38,7 @@ def _make_state(device="cpu", transposed=False, seed=0):
 
 
 class _FakePool:
-    """Mirrors the non-fused body of SGLang 0.5.18 MambaPool.copy_from."""
+    """Exercise upstream temporal slot-copy logic without allocating a GPU."""
 
     def __init__(self, temporal, conv, replayssm=False, debug=False):
         self.mamba_cache = SimpleNamespace(temporal=temporal, conv=conv)
@@ -54,142 +49,61 @@ class _FakePool:
         self.debug_memory_pool = debug
         self.calls = []
 
-    def copy_from(self, src_indices, dst_indices):
-        self.calls.append(dst_indices.numel())
-        for c in self.mamba_cache.conv:
-            c[:, dst_indices] = c[:, src_indices]
-        t = self.mamba_cache.temporal
-        t[:, dst_indices] = t[:, src_indices]
-        if self.replayssm_write_pos is not None:
-            self.replayssm_write_pos[dst_indices] = 0
+def _pool_for_temporal_copy(temporal):
+    """Build only the state consumed by the upstream slot-copy method."""
+    return SimpleNamespace(mamba_cache=SimpleNamespace(temporal=temporal))
 
 
-def _original(self, src, dst):
-    return _FakePool.copy_from(self, src, dst)
+class TestUpstreamTemporalCopyContract:
+    def test_upstream_owns_chunk_size_and_copy_implementation(self):
+        assert memory_pool._MAMBA_TEMPORAL_COPY_CHUNK_BYTES > 0
+        assert callable(MambaPool._copy_temporal_slots)
 
-
-def _pools(**kw):
-    """Two identical pools: reference (one-shot) and patched (chunked)."""
-    transposed = kw.pop("transposed", False)
-    ref = _FakePool(*_make_state(transposed=transposed), **kw)
-    new = _FakePool(*_make_state(transposed=transposed), **kw)
-    return ref, new
-
-
-@pytest.fixture
-def chunk_slots(monkeypatch):
-    def _set(n_slots_per_chunk):
-        monkeypatch.setattr(
-            mamba_pool_patch, "_CHUNK_BYTES", n_slots_per_chunk * SLOT_BYTES
-        )
-
-    return _set
-
-
-class TestChunkedCopyFromCorrectness:
     @pytest.mark.parametrize("transposed", [False, True])
-    @pytest.mark.parametrize("step", [1, 2, 3])
-    def test_matches_one_shot_gather(self, chunk_slots, transposed, step):
-        chunk_slots(step)
-        ref, new = _pools(transposed=transposed, replayssm=True)
-        # Duplicate src slots are legal (several reqs hit the same prefix).
-        src = torch.tensor([8, 9, 9, 10, 11, 8, 10])
-        dst = torch.tensor([0, 1, 2, 3, 4, 5, 6])
-
-        ref.copy_from(src, dst)
-        chunked_copy_from(_original, new, src, dst)
-
-        assert torch.equal(ref.mamba_cache.temporal, new.mamba_cache.temporal)
-        assert torch.equal(ref.mamba_cache.conv[0], new.mamba_cache.conv[0])
-        assert torch.equal(ref.replayssm_write_pos, new.replayssm_write_pos)
-        expected = [min(step, 7 - s) for s in range(0, 7, step)]
-        assert new.calls == expected
-
-    def test_untouched_slots_stay_unchanged(self, chunk_slots):
-        chunk_slots(1)
-        _, new = _pools()
-        before = new.mamba_cache.temporal.clone()
-        chunked_copy_from(_original, new, torch.tensor([10, 11]), torch.tensor([2, 5]))
-        untouched = [i for i in range(SLOTS) if i not in (2, 5)]
-        assert torch.equal(
-            new.mamba_cache.temporal[:, untouched], before[:, untouched]
-        )
-
-
-class TestChunkedCopyFromPassthrough:
-    def test_small_batch_single_call(self, chunk_slots):
-        chunk_slots(4)
-        _, new = _pools()
-        chunked_copy_from(_original, new, torch.tensor([9, 10]), torch.tensor([0, 1]))
-        assert new.calls == [2]
-
-    def test_upstream_fixed_base_is_left_alone(self, chunk_slots):
-        chunk_slots(1)
-        _, new = _pools()
-        new._copy_temporal_slots = lambda **kw: None
-        chunked_copy_from(
-            _original, new, torch.tensor([8, 9, 10]), torch.tensor([0, 1, 2])
-        )
-        assert new.calls == [3]
-
-    def test_empty_temporal_passthrough(self, chunk_slots):
-        chunk_slots(1)
-        pool = _FakePool(torch.zeros((0, SLOTS) + STATE), [])
-        chunked_copy_from(_original, pool, torch.tensor([8, 9]), torch.tensor([0, 1]))
-        assert pool.calls == [2]
-
-
-def test_debug_mode_rejects_overlapping_slots(chunk_slots):
-    chunk_slots(1)
-    _, new = _pools(debug=True)
-    with pytest.raises(AssertionError, match="disjoint"):
-        chunked_copy_from(_original, new, torch.tensor([1, 2]), torch.tensor([2, 3]))
-
-
-class TestAgainstSGLangMambaPool:
-    """Run the real SGLang MambaPool.copy_from as ``original``."""
-
-    def test_real_copy_from_matches_one_shot(self, chunk_slots):
-        memory_pool = pytest.importorskip("sglang.srt.mem_cache.memory_pool")
-        MambaPool = memory_pool.MambaPool
-        if hasattr(MambaPool, "_copy_temporal_slots"):
-            pytest.skip("base SGLang already carries #47984")
-        chunk_slots(2)
-
-        def _self(temporal, conv):
-            return SimpleNamespace(
-                mamba_cache=SimpleNamespace(temporal=temporal, conv=conv),
-                replayssm_write_pos=None,
-                replayssm_cache_base=None,
-                replayssm_is_flush=None,
-                debug_memory_pool=False,
-                _should_fuse_slot_ops=lambda: False,
-            )
-
-        ref, new = _self(*_make_state()), _self(*_make_state())
-        src = torch.tensor([7, 8, 9, 10, 11])
-        dst = torch.tensor([0, 1, 2, 3, 4])
-        MambaPool.copy_from(ref, src, dst)
-        chunked_copy_from(MambaPool.copy_from, new, src, dst)
-        assert torch.equal(ref.mamba_cache.temporal, new.mamba_cache.temporal)
-        assert torch.equal(ref.mamba_cache.conv[0], new.mamba_cache.conv[0])
-
-    def test_hook_registered_on_mamba_pool(self, monkeypatch):
-        hook_registry = pytest.importorskip("sglang.srt.plugins.hook_registry")
-        registered = []
+    def test_upstream_chunked_copy_matches_one_shot(self, monkeypatch, transposed):
+        # Force a two-slot chunk with the tiny fixture to exercise the loop.
         monkeypatch.setattr(
-            hook_registry.HookRegistry,
-            "register",
-            classmethod(lambda cls, *a, **kw: registered.append(a)),
+            memory_pool, "_MAMBA_TEMPORAL_COPY_CHUNK_BYTES", 2 * SLOT_BYTES
         )
-        mamba_pool_patch.patch_mamba_pool_copy_from()
-        assert registered == [
-            (
-                "sglang.srt.mem_cache.memory_pool.MambaPool.copy_from",
-                chunked_copy_from,
-                hook_registry.HookType.AROUND,
+        temporal, _ = _make_state(transposed=transposed)
+        expected = temporal.clone()
+        pool = _pool_for_temporal_copy(temporal)
+        src = torch.tensor([8, 9, 10, 11, 7])
+        dst = torch.tensor([0, 1, 2, 3, 4])
+
+        expected[:, dst] = expected[:, src]
+        MambaPool._copy_temporal_slots(pool, src_indices=src, dst_indices=dst)
+
+        assert torch.equal(temporal, expected)
+
+    def test_upstream_copy_preserves_untouched_slots(self):
+        temporal, _ = _make_state()
+        before = temporal.clone()
+        pool = _pool_for_temporal_copy(temporal)
+        src = torch.tensor([10, 11])
+        dst = torch.tensor([2, 5])
+
+        MambaPool._copy_temporal_slots(pool, src_indices=src, dst_indices=dst)
+
+        untouched = [i for i in range(SLOTS) if i not in (2, 5)]
+        assert torch.equal(temporal[:, untouched], before[:, untouched])
+
+    def test_debug_mode_rejects_overlapping_chunked_slots(self, monkeypatch):
+        monkeypatch.setattr(
+            memory_pool, "_MAMBA_TEMPORAL_COPY_CHUNK_BYTES", SLOT_BYTES
+        )
+        debug = getattr(memory_pool.envs, "SGLANG_DEBUG_MEMORY_POOL", None)
+        if debug is None:
+            pytest.skip("Upstream debug memory-pool switch is unavailable")
+        monkeypatch.setattr(debug, "get", lambda: True)
+        temporal, _ = _make_state()
+        pool = _pool_for_temporal_copy(temporal)
+        with pytest.raises(AssertionError, match="disjoint"):
+            MambaPool._copy_temporal_slots(
+                pool,
+                src_indices=torch.tensor([1, 2]),
+                dst_indices=torch.tensor([2, 3]),
             )
-        ]
 
 
 def _require_nvidia_cuda():
@@ -202,7 +116,7 @@ def _require_nvidia_cuda():
 @pytest.mark.gpu
 @pytest.mark.parametrize("transposed", [False, True])
 def test_peak_memory_is_bounded_by_chunk(monkeypatch, transposed):
-    """One-shot peak grows with n_slots; chunked peak stays at one chunk."""
+    """Upstream chunked temporal-copy peak stays within one chunk."""
     _require_nvidia_cuda()
     big_slots, n = 40, 16
     temporal = torch.zeros((LAYERS, big_slots, 64, 128, 128), device="cuda")
@@ -225,9 +139,11 @@ def test_peak_memory_is_bounded_by_chunk(monkeypatch, transposed):
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - base
 
-    monkeypatch.setattr(mamba_pool_patch, "_CHUNK_BYTES", slot_bytes)
-    one_shot = _peak(lambda: _FakePool.copy_from(pool, src, dst))
-    chunked = _peak(lambda: chunked_copy_from(_original, pool, src, dst))
+    monkeypatch.setattr(memory_pool, "_MAMBA_TEMPORAL_COPY_CHUNK_BYTES", slot_bytes)
+    chunked = _peak(
+        lambda: MambaPool._copy_temporal_slots(
+            pool, src_indices=src, dst_indices=dst
+        )
+    )
 
-    assert one_shot >= n * slot_bytes
     assert chunked <= 2 * slot_bytes

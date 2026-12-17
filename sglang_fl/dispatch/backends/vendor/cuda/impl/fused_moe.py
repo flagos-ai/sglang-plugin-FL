@@ -24,28 +24,7 @@ def fused_moe_cuda(
     layer: torch.nn.Module,
     dispatch_output,
 ):
-    """
-    Fused MoE expert computation using SGLang's native Triton kernels.
-
-    This implementation delegates to SGLang's MoeRunner with the TRITON backend,
-    which uses the standard (non-triton_kernels, non-flashinfer) path.
-
-    Args:
-        obj: The UnquantizedFusedMoEMethod instance
-        layer: The MoE layer module
-        dispatch_output: StandardDispatchOutput containing hidden_states and topk_output
-
-    Returns:
-        CombineInput (StandardCombineInput)
-    """
-    from sglang.srt.layers.moe.moe_runner.triton import TritonMoeQuantInfo
-
-    # Use the TRITON backend (standard path, not triton_kernels or flashinfer)
-    # This matches the final fallback in forward_cuda
-    quant_info = TritonMoeQuantInfo(
-        w13_weight=layer.w13_weight,
-        w2_weight=layer.w2_weight,
-        b13=getattr(layer, "w13_weight_bias", None),
-        b2=getattr(layer, "w2_weight_bias", None),
-    )
-    return obj.runner.run(dispatch_output, quant_info)
+    # BaseFusedOp dispatch replaces the resolved forward, not forward_cuda.
+    # Let the owner pair its selected runner with the correct quant info;
+    # forcing TritonMoeQuantInfo is invalid for non-Triton runners.
+    return obj.forward_cuda(layer, dispatch_output)
