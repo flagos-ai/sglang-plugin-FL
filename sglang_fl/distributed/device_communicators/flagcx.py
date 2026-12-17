@@ -86,7 +86,7 @@ class FlagCXCommunicator:
 
     disabled: bool = False
 
-    def __init__(self, group, device):
+    def __init__(self, group, device, *, warmup=True):
         self.group = group
         self.device = device
 
@@ -160,11 +160,10 @@ class FlagCXCommunicator:
             self.comm = self.flagcx.flagcxCommInitRank(
                 self.world_size, self.unique_id, self.rank
             )
-            # Warmup: small all_reduce to ensure comm is ready
-            warmup_data = torch.zeros(1, device=self.device)
-            self._flagcx_all_reduce(warmup_data)
-            self._sync_current_stream()
-            del warmup_data
+            if warmup:
+                warmup_data = torch.zeros(1, device=self.device)
+                self._flagcx_all_reduce(warmup_data)
+                self._sync_current_stream()
 
         self.available = True
         self.disabled = False

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+
+GLM52_IMAGE=sha256:b06b5025fa6f3b5f4d6a5f1f94b26c20a72e099ac6c93c6e7911d6ba3e87c21a
+GLM52_FLAGTREE_WHEEL=flagtree-0.7.1a2+mthreads3.6-cp310-cp310-linux_x86_64.whl
+GLM52_FLAGCX_SHA=1d183584fe7ce74a8c0fd6cb8aabe1b40034828728091b5721f485973fd6fe9c
+GLM52_NATIVE_DEEPEP=/usr/local/lib/python3.10/dist-packages/deep_ep_cpp.cpython-310-x86_64-linux-gnu.so
+GLM52_NATIVE_DEEPEP_SHA=2b6980fd8fd59732272d1e1f18248ce25c2ccbad420553de75da9f46a4b3567f
