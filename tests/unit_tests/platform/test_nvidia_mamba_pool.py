@@ -33,21 +33,8 @@ def _make_state(device="cpu", transposed=False, seed=0):
     if transposed:
         # Non-contiguous transpose(-1, -2) view.
         temporal = temporal.transpose(-1, -2)
-    conv = [torch.randn((LAYERS, SLOTS, 7, 3), generator=g).to(device)]
-    return temporal, conv
+    return temporal
 
-
-class _FakePool:
-    """Exercise upstream temporal slot-copy logic without allocating a GPU."""
-
-    def __init__(self, temporal, conv, replayssm=False, debug=False):
-        self.mamba_cache = SimpleNamespace(temporal=temporal, conv=conv)
-        device = temporal.device
-        self.replayssm_write_pos = (
-            torch.ones(SLOTS, dtype=torch.int32, device=device) if replayssm else None
-        )
-        self.debug_memory_pool = debug
-        self.calls = []
 
 def _pool_for_temporal_copy(temporal):
     """Build only the state consumed by the upstream slot-copy method."""
@@ -65,7 +52,7 @@ class TestUpstreamTemporalCopyContract:
         monkeypatch.setattr(
             memory_pool, "_MAMBA_TEMPORAL_COPY_CHUNK_BYTES", 2 * SLOT_BYTES
         )
-        temporal, _ = _make_state(transposed=transposed)
+        temporal = _make_state(transposed=transposed)
         expected = temporal.clone()
         pool = _pool_for_temporal_copy(temporal)
         src = torch.tensor([8, 9, 10, 11, 7])
@@ -77,7 +64,7 @@ class TestUpstreamTemporalCopyContract:
         assert torch.equal(temporal, expected)
 
     def test_upstream_copy_preserves_untouched_slots(self):
-        temporal, _ = _make_state()
+        temporal = _make_state()
         before = temporal.clone()
         pool = _pool_for_temporal_copy(temporal)
         src = torch.tensor([10, 11])
@@ -96,7 +83,7 @@ class TestUpstreamTemporalCopyContract:
         if debug is None:
             pytest.skip("Upstream debug memory-pool switch is unavailable")
         monkeypatch.setattr(debug, "get", lambda: True)
-        temporal, _ = _make_state()
+        temporal = _make_state()
         pool = _pool_for_temporal_copy(temporal)
         with pytest.raises(AssertionError, match="disjoint"):
             MambaPool._copy_temporal_slots(
@@ -123,11 +110,7 @@ def test_peak_memory_is_bounded_by_chunk(monkeypatch, transposed):
     if transposed:
         temporal = temporal.transpose(-1, -2)
     slot_bytes = temporal.element_size() * (temporal.numel() // big_slots)
-    pool = _FakePool.__new__(_FakePool)
-    pool.mamba_cache = SimpleNamespace(temporal=temporal, conv=[])
-    pool.replayssm_write_pos = None
-    pool.debug_memory_pool = False
-    pool.calls = []
+    pool = _pool_for_temporal_copy(temporal)
     src = torch.arange(big_slots - n, big_slots, device="cuda")
     dst = torch.arange(0, n, device="cuda")
 

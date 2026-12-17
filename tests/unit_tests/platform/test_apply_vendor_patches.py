@@ -55,9 +55,7 @@ class TestApplyVendorPatches:
         assert "vendor patch loaded" in caplog.text
         assert "mthreads.patch" in caplog.text
 
-    def test_nvidia_vendor_loads_patch(
-        self, caplog, mock_device_detector, inject_vendor_module
-    ):
+    def test_nvidia_uses_upstream_without_patch(self, caplog, mock_device_detector):
         """An absent NVIDIA vendor patch is an explicit supported state."""
         patch_dir = (
             Path(__file__).resolve().parents[3]

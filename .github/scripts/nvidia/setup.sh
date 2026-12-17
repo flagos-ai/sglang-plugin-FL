@@ -12,3 +12,5 @@ python3 .github/scripts/nvidia/verify_environment.py \
     --require-gpu --require-ci --min-gpus 4
 echo "=== Installation complete ==="
 python3 -c "import sglang_fl; print(f'sglang_fl {sglang_fl.__name__} loaded')"
+echo "=== Checking two-rank native FlagCX all-reduce ==="
+timeout 180s torchrun --standalone --nproc-per-node=2 /usr/local/bin/sglang-fl-flagcx-smoke.py

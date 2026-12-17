@@ -19,6 +19,11 @@ from typing import Any
 _MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 _ENGINE_OVERRIDES_ENV = "FL_TEST_ENGINE_OVERRIDES"
 
+def graph_cli_flags() -> tuple[str, str]:
+    if os.environ.get("FL_TEST_PLATFORM") == "nvidia":
+        return "--disable-decode-cuda-graph", "--disable-prefill-cuda-graph"
+    return "--disable-cuda-graph", "--disable-piecewise-cuda-graph"
+
 def _load_structured(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8-sig")
     try:
@@ -216,13 +221,13 @@ class ModelConfig:
         for key, value in params.items():
             if value is None or value is False:
                 continue
+            if key == "disable_cuda_graph" and os.environ.get("FL_TEST_PLATFORM") == "nvidia":
+                args.extend(graph_cli_flags())
+                continue
             flag = "--" + key.replace("_", "-")
             if value is True or value == "":
                 args.append(flag)
             else:
                 args.extend([flag, str(value)])
         return args
-
-
-
 

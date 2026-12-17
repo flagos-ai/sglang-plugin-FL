@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from tests.benchmarks.utils import load_benchmark_case, read_last_jsonl, run_command, to_cli_args
+from tests.benchmarks.utils import benchmark_module, load_benchmark_case, read_last_jsonl, run_command, to_cli_args
 
 
 @pytest.mark.benchmark
@@ -15,7 +15,7 @@ def test_benchmark_throughput(tmp_path):
     params = dict(case.get("parameters", {}))
 
     result_file = tmp_path / "throughput_result.jsonl"
-    command = [sys.executable, "-m", "sglang.bench_offline_throughput"]
+    command = [sys.executable, "-m", benchmark_module("offline_throughput")]
     command.extend(to_cli_args(params))
     command.extend(["--result-filename", str(result_file)])
 

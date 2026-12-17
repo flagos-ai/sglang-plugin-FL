@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import platform
 import sys
 from importlib import metadata
+from pathlib import Path
 
 from packaging.specifiers import SpecifierSet
 
-
+FLAGGEMS_REVISION = "3d8fd1287ebed3259b9f752667cb6778c23993b5"
+FLAGTREE_REVISION = "c6dac326cb4955ef4f5e5ed6065aa5cca2ea23c0"
 EXPECTED_RUNTIME_DISTRIBUTIONS = {
     "sglang": "==1.0.0",
     "torch": "==2.14.1+cu130",
@@ -20,10 +23,8 @@ EXPECTED_RUNTIME_DISTRIBUTIONS = {
     "sgl-flash-mla": "==1.0.5",
     "transformers": "==5.19.0",
     "xgrammar": "==0.2.7",
-    "triton": "~=3.8.0",  # PyTorch 2.14.1 Linux wheel requirement
-    "flag-gems": "==5.4.0",
     "numpy": "",
-    "packaging": ">=26.0",
+    "packaging": ">=25.0",
     "PyYAML": "==6.0.1",
     "SQLAlchemy": ">=1.4.31,<2.1",
 }
@@ -44,6 +45,20 @@ def _require_distribution(name: str, expected: str) -> None:
     print(f"[cuda-env] {name}={actual}")
 
 
+def _require_git_distribution(name: str, repo: str, revision: str):
+    dist = metadata.distribution(name)
+    source = json.loads(dist.read_text("direct_url.json") or "{}")
+    vcs = source.get("vcs_info", {})
+    if (
+        source.get("url") != repo
+        or vcs.get("vcs") != "git"
+        or vcs.get("commit_id") != revision
+    ):
+        raise RuntimeError(f"{name} must be installed from {repo}@{revision}")
+    print(f"[cuda-env] {name}={dist.version} commit={revision}")
+    return dist
+
+
 def verify(
     *, require_gpu: bool = False, require_ci: bool = False, min_gpus: int = 1
 ) -> None:
@@ -62,17 +77,27 @@ def verify(
             _require_distribution(name, expected)
 
     try:
-        flagtree = metadata.version("flagtree")
+        standalone = metadata.version("triton")
     except metadata.PackageNotFoundError:
         pass
     else:
-        raise RuntimeError(f"flagtree={flagtree} conflicts with upstream Triton")
+        raise RuntimeError(f"standalone triton={standalone} overlaps with FlagTree")
 
+    flagtree = _require_git_distribution(
+        "flagtree", "https://github.com/flagos-ai/FlagTree.git", FLAGTREE_REVISION
+    )
     triton = importlib.import_module("triton")
-    triton_version = getattr(triton, "__version__", "unknown")
-    if triton_version != metadata.version("triton"):
-        raise RuntimeError(f"Triton module/distribution mismatch: {triton_version}")
-    print(f"[cuda-env] triton-module={triton_version}")
+    owned = {
+        Path(flagtree.locate_file(p)).resolve()
+        for p in flagtree.files or []
+        if p.as_posix() == "triton/__init__.py"
+    }
+    if Path(triton.__file__).resolve() not in owned or triton.__version__ != "3.6.0":
+        raise RuntimeError("triton must be FlagTree's 3.6.0 module")
+    print(
+        "[cuda-env] EXPERIMENTAL: FlagTree provides Triton 3.6.0; PyTorch "
+        "2.14.1 requires triton~=3.8.0. This metadata constraint is NOT satisfied."
+    )
 
     torch = importlib.import_module("torch")
     if torch.version.cuda != "13.0":
@@ -92,9 +117,13 @@ def verify(
         raise RuntimeError("sglang-kernel wheel contains no common_ops library")
     print("[cuda-env] sglang-kernel wheel contains common_ops")
 
-    flag_gems_files = metadata.files("flag-gems") or []
-    normalized_files = {str(path).replace("\\", "/") for path in flag_gems_files}
-    dsa_package = "flag_gems/fused/DSA/__init__.py"
+    flag_gems_dist = _require_git_distribution(
+        "flag-gems", "https://github.com/flagos-ai/FlagGems.git", FLAGGEMS_REVISION
+    )
+    normalized_files = {
+        str(path).replace("\\", "/") for path in flag_gems_dist.files or []
+    }
+    dsa_package = "flag_gems/deprecated/DSA/__init__.py"
     if dsa_package not in normalized_files:
         raise RuntimeError(f"FlagGems wheel is missing {dsa_package}")
     print(f"[cuda-env] FlagGems wheel contains {dsa_package}")
@@ -113,11 +142,13 @@ def verify(
         )
         print(f"[cuda-env] visible-gpus={device_count} ({devices})")
         importlib.import_module("sgl_kernel")
-        importlib.import_module("flag_gems")
-        importlib.import_module("flag_gems.fused.DSA")
-        print(
-            "[cuda-env] sgl_kernel, FlagGems, and flag_gems.fused.DSA imports succeeded"
-        )
+        flag_gems = importlib.import_module("flag_gems")
+        importlib.import_module("flag_gems.deprecated.DSA")
+        # Exercise Triton JIT with FlagGems itself. Imports alone do not test
+        # the compiler changes between the 0.5.x and 1.0.0 environments.
+        values = torch.arange(17, dtype=torch.float32, device="cuda")
+        torch.testing.assert_close(flag_gems.add(values, values), values + values)
+        print("[cuda-env] FlagGems CUDA add passed")
 
 
 def main() -> int:

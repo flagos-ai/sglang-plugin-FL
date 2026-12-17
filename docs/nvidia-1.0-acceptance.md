@@ -2,7 +2,9 @@
 
 公共基线 `dev/0.5.18@a2192d1`；目标为上游正式标签 `v1.0.0`。不要将无 GPU 的单测、矩阵枚举或 `pytest` 全部跳过视为真机通过。无需恢复 GitHub Actions 即可手工验收。
 
-从当前适配分支的仓库根目录执行 `docker build --target ci -f docker/cuda/containerfile -t sglang-fl:nvidia-1.0.0-test .`。容器内挂载本仓库后，执行 `python -m pip install --no-build-isolation --no-deps -e .`，再运行 `python .github/scripts/nvidia/verify_environment.py --require-gpu`。若独立解析 `.[cuda]` 而非使用镜像，FlagGems 5.4.0 需配置 FlagOS 包索引 `--extra-index-url https://resource.flagos.net/repository/flagos-pypi-hosted/simple`；必须复核解析结果，避免覆盖上游 Torch/Triton。
+从当前适配分支的仓库根目录执行 `docker build --target ci -f docker/cuda/containerfile -t sglang-fl:nvidia-1.0.0-test .`。容器内挂载本仓库后，执行 `python -m pip install --no-build-isolation --no-deps -e .`，再运行 `python .github/scripts/nvidia/verify_environment.py --require-gpu`。镜像和 `.[cuda]` 都通过 Git 安装 FlagGems 的 `master` 提交 `3d8fd1287ebed3259b9f752667cb6778c23993b5`。验证脚本检查 pip 记录的 Git 提交、DSA 包文件以及 GPU 上的 FlagGems 加法结果。此提交的 NVIDIA 配置仍列出 Torch 2.13.0 和 Triton 3.6.0，与 SGLang 1.0.0 官方环境的组合需在真机上验收。
+
+**已知依赖不匹配：** 主镜像保留官方 `torch==2.14.1+cu130`，从 FlagTree `main` 提交 `c6dac326cb4955ef4f5e5ed6065aa5cca2ea23c0` 源码构建 NVIDIA 后端，替换独立 Triton。它提供的模块是 `triton 3.6.0`，不满足 PyTorch 要求的独立发行包 `triton~=3.8.0`；`pip check` 对此报错是预期事实，不代表已经兼容。单独执行 `pip install '.[cuda]'` 并不会完成此替换。验证器检查两份 Git 元数据、实际加载的 Triton 文件归属；GPU 加法通过也不能代替整模型和多卡验收。仅 `ci` 镜像额外构建 FlagCX，不为默认 NCCL 测试设置 `FLAGCX_PATH`。
 
 1. 准备 NVIDIA 测试节点。现有 A100 矩阵包含 TP4，至少需 4 张可用卡；按用例配置挂载模型权重。记录宿主驱动、镜像 digest、GPU/显存、模型 revision、SGLang/FL/FlagGems/Torch/Triton 版本和启动参数。
 2. 在同一节点保存 0.5.18 基线结果，再用独立环境先验证纯上游 1.0.0 推理、后安装 FL。核对启动日志的 platform、插件加载和算子命中；不能把退回纯上游路径当成 FL 验收。

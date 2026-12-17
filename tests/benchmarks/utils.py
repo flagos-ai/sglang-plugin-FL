@@ -10,6 +10,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from tests.utils.model_config import graph_cli_flags
+
+
+def benchmark_module(name: str) -> str:
+    if os.environ.get("FL_TEST_PLATFORM") == "nvidia":
+        return f"sglang.benchmark.{name}"
+    return f"sglang.bench_{name}"
+
 
 def load_benchmark_case() -> dict[str, Any]:
     """Load benchmark case config injected by tests/run.py."""
@@ -28,7 +36,11 @@ def to_cli_args(params: dict[str, Any], skip: set[str] | None = None) -> list[st
     for key, value in params.items():
         if key in skip or value is None or value is False:
             continue
-        
+        # SGLang 1.0 retains disable_cuda_graph for Python callers only.
+        if key == "disable_cuda_graph" and os.environ.get("FL_TEST_PLATFORM") == "nvidia":
+            args.extend(graph_cli_flags())
+            continue
+
         flag = "--" + key.replace("_", "-")
         if value is True or value == "":
             args.append(flag)
@@ -64,4 +76,3 @@ def read_last_jsonl(path: Path) -> dict[str, Any]:
     if not lines:
         raise AssertionError(f"No JSONL records found in {path}")
     return json.loads(lines[-1])
-
