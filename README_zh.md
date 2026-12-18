@@ -87,6 +87,7 @@ SGLang 的推理引擎依赖 NVIDIA 专有组件：flashinfer 用于 attention�
 | 天数智芯 (Iluvatar) | 已支持 | - |
 | 昆仑芯 (Kunlunxin) | 已支持 | - |
 | 清微智能 (Tsingmicro) | 已支持 | - |
+| 沐曦 (MetaX) | 已支持 | - |
 
 ## 快速开始
 
