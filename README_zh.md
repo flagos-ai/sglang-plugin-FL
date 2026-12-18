@@ -79,6 +79,9 @@ Qwen3.6-27B 与 Qwen3.6-35B-A3B 已在 BW1000 上通过 TP2 的 eager/graph
 源码与镜像身份、流水线退出验证及范围
 见[海光部署和验收说明](docker/hygon/README.md)。
 
+本插件已支持沐曦 (MetaX) GPU，部署请参考
+[SGLang 0.5.18 empty 容器配置](docker/metax/empty-0.5.18.containerfile)。
+
 已验证的 H100 环境会卸载随 PyTorch 安装的 Triton 包，改用 FlagTree 0.6.2a1
 提供 Triton 3.6 兼容编译器；已验证的 FlagGems master 快照可以在 H100 上接管
 `to_copy`。
