@@ -59,14 +59,20 @@ def test_spawned_engine_must_prove_registration_and_clean_shutdown():
 
 
 @pytest.mark.parametrize("code", [0, 3])
-def test_mtp_runner_preserves_child_result(tmp_path, code):
+def test_mtp_runner_preserves_child_result(tmp_path, monkeypatch, code):
+    monkeypatch.delenv("SGLANG_USE_MESSAGE_QUEUE_BROADCASTER", raising=False)
     script = tmp_path / "example.py"
     script.write_text(
-        "import multiprocessing as mp, sys\n"
+        "import multiprocessing as mp, os, sys, threading\n"
+        "from tqdm import tqdm\n"
         "assert sys.argv == [__file__]\n"
         "assert mp.parent_process() is not None\n"
-        "print('ran example')\n"
-        f"sys.exit({code})\n"
+        "assert os.environ['SGLANG_USE_MESSAGE_QUEUE_BROADCASTER'] == '0'\n"
+        "assert type(tqdm.get_lock()) is type(threading.RLock())\n"
+        "assert sys.modules['__main__'].__file__.endswith('acceptance.py')\n"
+        "def main():\n"
+        "    print('ran example')\n"
+        f"    return {code}\n"
     )
     result = subprocess.run(
         [sys.executable, ROOT / ".github/scripts/nvidia/acceptance.py", "mtp", script],

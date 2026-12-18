@@ -161,7 +161,21 @@ def main(task, device="a100", stage="nightly"):
 
 def run_mtp(path):
     sys.argv = [path]
-    runpy.run_path(path, run_name="__main__")
+    # Keep this launcher as __main__ so spawned schedulers use the same
+    # progress lock setup. The example entry point is sys.exit(main()).
+    sys.exit(runpy.run_path(path)["main"]())
+
+
+if __name__ == "__mp_main__":
+    # Engine.shutdown kills TP workers before their IPC finalizers run.
+    # Each worker owns its progress bar. Use a thread lock and the regular
+    # process-group broadcast so neither needs named IPC objects.
+    from threading import RLock
+
+    from tqdm import tqdm
+
+    tqdm.set_lock(RLock())
+    os.environ.setdefault("SGLANG_USE_MESSAGE_QUEUE_BROADCASTER", "0")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@
 
 # NVIDIA MambaPool temporal-copy contract, now owned by upstream SGLang.
 
+from importlib.metadata import version
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +22,10 @@ import pytest
 torch = pytest.importorskip("torch")
 memory_pool = pytest.importorskip("sglang.srt.mem_cache.memory_pool")
 MambaPool = memory_pool.MambaPool
+LEGACY = version("sglang").startswith("0.5.")
+requires_chunking = pytest.mark.skipif(
+    LEGACY, reason="SGLang 0.5 uses a single copy on legacy backends"
+)
 
 # Small pool: 3 layers x 12 slots x (4, 5, 6) fp32 -> one slot = 1440 B.
 LAYERS, SLOTS, STATE = 3, 12, (4, 5, 6)
@@ -37,21 +42,32 @@ def _make_state(device="cpu", transposed=False, seed=0):
 
 
 def _pool_for_temporal_copy(temporal):
-    """Build only the state consumed by the upstream slot-copy method."""
-    return SimpleNamespace(mamba_cache=SimpleNamespace(temporal=temporal))
+    """Use the public copy path on both 0.5 and 1.0 without allocating a GPU pool."""
+    pool = MambaPool.__new__(MambaPool)
+    pool.mamba_cache = SimpleNamespace(temporal=temporal, conv=[])
+    pool._should_fuse_slot_ops = lambda: False
+    pool.replayssm_write_pos = None
+    if LEGACY:
+        pool.replayssm_cache_base = None
+        pool.replayssm_is_flush = None
+    else:
+        pool._slot_siblings = []
+    return pool
 
 
 class TestUpstreamTemporalCopyContract:
+    @requires_chunking
     def test_upstream_owns_chunk_size_and_copy_implementation(self):
         assert memory_pool._MAMBA_TEMPORAL_COPY_CHUNK_BYTES > 0
         assert callable(MambaPool._copy_temporal_slots)
 
     @pytest.mark.parametrize("transposed", [False, True])
-    def test_upstream_chunked_copy_matches_one_shot(self, monkeypatch, transposed):
+    def test_upstream_copy_matches_one_shot(self, monkeypatch, transposed):
         # Force a two-slot chunk with the tiny fixture to exercise the loop.
-        monkeypatch.setattr(
-            memory_pool, "_MAMBA_TEMPORAL_COPY_CHUNK_BYTES", 2 * SLOT_BYTES
-        )
+        if not LEGACY:
+            monkeypatch.setattr(
+                memory_pool, "_MAMBA_TEMPORAL_COPY_CHUNK_BYTES", 2 * SLOT_BYTES
+            )
         temporal = _make_state(transposed=transposed)
         expected = temporal.clone()
         pool = _pool_for_temporal_copy(temporal)
@@ -59,7 +75,7 @@ class TestUpstreamTemporalCopyContract:
         dst = torch.tensor([0, 1, 2, 3, 4])
 
         expected[:, dst] = expected[:, src]
-        MambaPool._copy_temporal_slots(pool, src_indices=src, dst_indices=dst)
+        pool.copy_from(src_indices=src, dst_indices=dst)
 
         assert torch.equal(temporal, expected)
 
@@ -70,11 +86,12 @@ class TestUpstreamTemporalCopyContract:
         src = torch.tensor([10, 11])
         dst = torch.tensor([2, 5])
 
-        MambaPool._copy_temporal_slots(pool, src_indices=src, dst_indices=dst)
+        pool.copy_from(src_indices=src, dst_indices=dst)
 
         untouched = [i for i in range(SLOTS) if i not in (2, 5)]
         assert torch.equal(temporal[:, untouched], before[:, untouched])
 
+    @requires_chunking
     def test_debug_mode_rejects_overlapping_chunked_slots(self, monkeypatch):
         monkeypatch.setattr(
             memory_pool, "_MAMBA_TEMPORAL_COPY_CHUNK_BYTES", SLOT_BYTES
@@ -101,6 +118,7 @@ def _require_nvidia_cuda():
 
 
 @pytest.mark.gpu
+@requires_chunking
 @pytest.mark.parametrize("transposed", [False, True])
 def test_peak_memory_is_bounded_by_chunk(monkeypatch, transposed):
     """Upstream chunked temporal-copy peak stays within one chunk."""
