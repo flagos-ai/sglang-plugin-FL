@@ -64,51 +64,33 @@ SGLang 的推理引擎依赖 NVIDIA 专有组件：flashinfer 用于 attention�
 | Python | 3.12 |
 | CUDA runtime | 13.0 |
 
-上表是当前 **NVIDIA CUDA** 目标环境。MUSA CI 使用 SGLang v0.5.18 和厂商
-Torch 2.9.0，构建方式见 [MUSA empty 容器配置](docker/mthreads/empty-0.5.18.containerfile)。
-Ascend 目标也已升级到 CANN 8.5 / torch_npu 2.8 empty runtime 上的 SGLang
-v0.5.18。
+上表为当前 **NVIDIA CUDA** 参考环境（已验证的 H100 环境会卸载随 PyTorch 安装的 Triton 包，改用 FlagTree 0.6.2a1）。其他芯片的 SGLang v0.5.18 empty 运行时、容器配方与部署说明请见 [`docker/`](./docker/) 目录。
 
-海光 BW1000 升级保留使用文档中的 DTK 设备依赖，提供
-[SGLang 0.5.18 empty 容器配方](docker/hygon/empty-0.5.18.containerfile)。
-部署前运行 `.github/scripts/hygon/verify_environment.py --require-gpu`，以及
-`hygon` 平台的 `bw1000` 或 `bw1000_graph` 测试配置。
-Qwen3.6-27B 与 Qwen3.6-35B-A3B 已在 BW1000 上通过 TP2 的 eager/graph
-推理、服务和并发完整矩阵（12/12 轮）。两模型的物理双机 TP2/PP2 eager
-文本、图片、并发和 scheduler 自然退出也已通过，跨机通信使用 FlagCX Socket。
-源码与镜像身份、流水线退出验证及范围
-见[海光部署和验收说明](docker/hygon/README.md)。
+## 支持的模型与芯片
 
-已验证的 H100 环境会卸载随 PyTorch 安装的 Triton 包，改用 FlagTree 0.6.2a1
-提供 Triton 3.6 兼容编译器；已验证的 FlagGems master 快照可以在 H100 上接管
-`to_copy`。
+下表汇总了当前已端到端验证的模型与芯片支持情况。
 
-## 模型验证状态
+### 支持的模型
 
-理论上 sglang-plugin-FL 可以支持 SGLang 中所有模型，只要不涉及未支持的算子。
+| 模型 | 状态 | 模型权重 | 参考 |
+|------|------|----------|------|
+| Qwen3.6-27B | 已支持 | [Qwen/Qwen3.6-27B](https://huggingface.co/Qwen/Qwen3.6-27B) | [示例](./examples/qwen3_6_27b_offline_inference.py) |
+| Qwen3.6-35B-A3B | 已支持 | [Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) | [示例](./examples/qwen3_6_35b_a3b_offline_inference.py) |
 
-| 模型 | TP | 状态 |
-|------|-----|------|
-| Qwen2.5-0.5B-Instruct | tp=1 | 等待 v0.5.18 复测 |
-| Qwen2.5-14B-Instruct | tp=8 | 等待 v0.5.18 复测 |
-| Qwen3.6-27B | tp=2 | 已在 H100 + v0.5.18 验证 |
-| Qwen3.6-35B-A3B | tp=2 | 已在 H100 + v0.5.18 验证 |
+### 支持的芯片
 
-v0.5.18 H100 验证保持 FlagGems ATen 替换和融合算子 dispatch 同时开启。
-Qwen3.6-27B 已通过普通/流式对话、强制 128-token decode 和四并发请求；
-Qwen3.6-35B-A3B 已通过普通对话、强制 128-token decode 和四并发请求。
-两次 TP=2 测试均启用了 decode CUDA Graph。Qwen2.5 权重未存放在共享模型目录，
-因此仍等待复测。
-
-天数 CoreX 0.5.18 empty 适配基于 `9dc518f478`，已包含
-[PR #132](https://github.com/flagos-ai/sglang-plugin-FL/pull/132)。原生 GDN/MoE
-保持默认，`FUSED_PROFILE=flagos` 可切换到独立的 FlagGems 融合算子验收路径；
-镜像与配置见[天数指南](docker/iluvatar/README.md)。211 隔离环境中，原生和
-FlagGems 路径合计 30 项 GPU 算子测试通过，包含 packed decode graph 重放；
-另有 12 项运行时测试通过。双模型 TP4、多卡通信、两机 PP 和吞吐仍需空闲
-设备继续验收；test 镜像已发布为
-`harbor.baai.ac.cn/plugin/sglang-plugin-fl:0.5.18-iluvatar-ci`，自动 GPU CI
-使用固定 digest，完整验收结果仍需以实际作业为准。
+| 芯片厂商 | 状态 | 参考 |
+|----------|------|------|
+| NVIDIA | 已支持 | - |
+| 华为昇腾 (Ascend) | 已支持 | - |
+| 摩尔线程 (Moore Threads) | 已支持 | - |
+| 平头哥 (T-Head) | 已支持 | - |
+| 燧原 (Enflame) | 已支持 | - |
+| 海光 (Hygon) | 已支持 | - |
+| 天数智芯 (Iluvatar) | 已支持 | - |
+| 昆仑芯 (Kunlunxin) | 已支持 | - |
+| 清微智能 (Tsingmicro) | 已支持 | - |
+| 沐曦 (MetaX) | 已支持 | - |
 
 ## 快速开始
 
@@ -136,8 +118,6 @@ export FLAGCX_PATH="$PWD"
 ### 方式 B：Empty 安装（多芯 / 非 CUDA 平台）
 
 在非 NVIDIA 硬件（华为 Ascend、摩尔线程 MUSA 等）上运行时，使用 SGLang 的 **empty 安装**模式。该模式只安装 SGLang 的纯 Python 代码，不拉入 CUDA 专属依赖（torch、torchao、flashinfer 等），避免与厂商自有 PyTorch 版本冲突。
-
-> **前置条件**：需要 SGLang 支持 `srt_empty`，参见上游 [PR #31300](https://github.com/sgl-project/sglang/pull/31300)。
 
 ```bash
 # Step 1: 安装厂商运行栈（因芯片而异）
@@ -186,7 +166,9 @@ python -m sglang.launch_server \
 > - `ascend` — 华为 Ascend 专属优化 attention（在 NPU 上使用）
 > - 如果不设置，CUDA 类设备默认选 `flashinfer` — 在 empty 环境下**没有 flashinfer 会报错**
 
-`SGLANG_FL_DENY_VENDORS` 是自研覆盖审计开关，不是 Empty 模式的默认配置。例如设置 `SGLANG_FL_DENY_VENDORS=cuda` 会主动移除 `vendor.cuda`；尚未由 FlagOS 或真正的 torch reference 覆盖的算子，此时应明确报告 `No available implementation`。FLA 和 Fused MoE 应使用在目标平台完成验收的实现。天数默认保留原生 vendor backend，并提供独立的 FlagGems profile；两条路径分别记录验收结果。
+`SGLANG_FL_DENY_VENDORS` 是自研覆盖审计开关，不是 Empty 模式的默认配置。例如设置 `SGLANG_FL_DENY_VENDORS=cuda` 会主动移除 `vendor.cuda`；尚未由 FlagOS 或真正的 torch reference 覆盖的算子，此时应明确报告 `No available implementation`。FLA 和 Fused MoE 应使用在目标平台完成验收的实现。
+
+**为什么使用 empty 安装？** 简而言之，SGLang 默认的 `pyproject.toml` 强绑定了 CUDA 专属依赖（`torch`、`torchao`、`flashinfer` 等），会与厂商自带的 PyTorch 版本冲突。Empty 安装剥离了这些依赖，让各芯片厂商直接使用自己的 PyTorch。
 
 ### 下载模型
 
@@ -260,11 +242,11 @@ USE_FLAGGEMS=0 python -m sglang.launch_server \
 
 ### YAML 配置文件
 
-插件内置了 [`config/sample.yaml`](sglang_fl/config/sample.yaml)，包含所有可用选项。复制并自定义：
+插件在 [`sglang_fl/dispatch/config/`](sglang_fl/dispatch/config/) 下内置了各平台的默认配置（如 [`nvidia.yaml`](sglang_fl/dispatch/config/nvidia.yaml)）。复制一份并自定义：
 
 ```bash
-# 复制示例配置
-cp $(python -c "from sglang_fl.config import _CONFIG_DIR; print(_CONFIG_DIR / 'sample.yaml')") my_config.yaml
+# 复制平台配置作为起点
+cp $(python -c "from sglang_fl.dispatch.config.utils import _CONFIG_DIR; print(_CONFIG_DIR / 'nvidia.yaml')") my_config.yaml
 
 # 按需编辑后启动
 SGLANG_FL_CONFIG=./my_config.yaml python -m sglang.launch_server \
@@ -623,28 +605,31 @@ def register_builtins(registry) -> None:
 
 | 厂商 | 目录 | 硬件检测 |
 |------|------|---------|
-| NVIDIA CUDA | `vendor/cuda/` | `sgl_kernel` 可导入 |
-| 华为昇腾 | `vendor/ascend/` | `torch_npu` 可导入 |
+| NVIDIA CUDA / 平头哥 (PPU) | `vendor/cuda/`（补丁见 `vendor/nvidia/`、`vendor/thead/`） | `torch.cuda.is_available()` 且 `vendor_name in {"nvidia", "thead"}` |
+| 华为昇腾 (Ascend) | `vendor/ascend/` | `torch.npu.is_available()` |
+| 摩尔线程 (MUSA) | `vendor/mthreads/` | `torch.musa.is_available()` |
+| 燧原 (GCU) | `vendor/enflame/` | `torch.gcu.is_available()` |
+| 海光 (HCU) | `vendor/hygon/` | `hasattr(torch, "__hcu_version__")` 且 CUDA 可用 |
+| 天数智芯 (CoreX) | `vendor/iluvatar/` | `hasattr(torch, "corex")` 且 CUDA 可用 |
+| 昆仑芯 (XPU) | `vendor/kunlunxin/` | `torch_xmlir.xpu.is_available()` 且为 `KL3` |
+| 清微智能 (TXDA) | `vendor/tsingmicro/` | `torch.txda.is_available()` |
+| 沐曦 (MetaX) | `vendor/metax/` | FlagGems `DeviceDetector().vendor_name == "metax"` |
 | 模板 | `vendor/template/` | 始终 False（仅供参考） |
 
 ## 项目结构
 
 ```
-sglang_fl/
+sglang-plugin-FL/
 ├── pyproject.toml                    # 包配置 + entry_points 注册
 └── sglang_fl/
     ├── __init__.py                   # 插件入口：FlagGems + dispatch 初始化 + communicator hooks
     ├── platform.py                   # PlatformFL（设备标识、内存、graph capture）
+    ├── disaggregation/               # FlagCX PD 分离 KV 传输后端
     ├── distributed/                  # 通信模块（与 vllm-plugin-FL 对齐）
     │   ├── __init__.py
     │   ├── communicator.py           # CommunicatorFL（FlagCX / torch.distributed 封装）
     │   └── device_communicators/
     │       └── flagcx.py             # FlagCX 专用 communicator
-    ├── config/
-    │   ├── __init__.py               # YAML 配置加载器，支持平台自动检测
-    │   ├── sample.yaml               # 完整示例配置，包含所有选项说明
-    │   ├── nvidia.yaml               # NVIDIA CUDA 平台默认配置
-    │   └── ascend.yaml               # 昇腾平台默认配置
     └── dispatch/                     # 算子 dispatch 系统（与 vllm-plugin-FL 对齐）
         ├── __init__.py               # 公共 API：call_op()、resolve_op()
         ├── types.py                  # OpImpl、BackendImplKind、BackendPriority
@@ -654,24 +639,32 @@ sglang_fl/
         ├── builtin_ops.py            # 注册编排器
         ├── ops.py                    # FLBackendBase ABC（算子签名定义）
         ├── logger_manager.py         # 日志管理，支持 SGLANG_FL_LOG_LEVEL
+        ├── config/                   # 平台 YAML 默认配置（nvidia、ascend、musa、hygon 等）
         ├── bridge/                   # SGLang ↔ dispatch 参数转换层
-        │   ├── __init__.py
-        │   ├── silu_and_mul.py       # forward_cuda(self, x) → call_op("silu_and_mul", obj, x)
-        │   ├── rms_norm.py           # 处理 post_residual_addition
-        │   └── rotary_embedding.py   # 从 cos_sin_cache 提取 cos/sin，处理 offsets
+        │   ├── silu_and_mul.py
+        │   ├── rms_norm.py
+        │   ├── gemma_rms_norm.py
+        │   ├── rotary_embedding.py
+        │   ├── mrotary_embedding.py
+        │   ├── topk.py
+        │   ├── fused_moe.py
+        │   └── fla_*.py              # Gated Delta Rule (FLA) bridge
         └── backends/
             ├── __init__.py           # Backend ABC
-            ├── flaggems/             # DEFAULT 后端（FlagGems Triton kernels）
-            │   ├── flaggems.py
-            │   ├── register_ops.py
-            │   └── impl/             # activation.py, normalization.py, rotary.py
+            ├── flagos/               # DEFAULT 后端（FlagGems Triton kernels）
             ├── reference/            # REFERENCE 后端（PyTorch 原生，始终可用）
-            │   ├── reference.py
-            │   ├── register_ops.py
-            │   └── impl/             # activation.py, normalization.py, rotary.py
             └── vendor/               # VENDOR 后端（自动发现）
-                ├── ascend/           # 华为昇腾 NPU (torch_npu)
-                ├── cuda/             # NVIDIA CUDA (sgl_kernel)
+                ├── ascend/
+                ├── cuda/
+                ├── enflame/
+                ├── hygon/
+                ├── iluvatar/
+                ├── kunlunxin/
+                ├── metax/
+                ├── mthreads/
+                ├── nvidia/
+                ├── thead/
+                ├── tsingmicro/
                 └── template/         # 新厂商模板
 ```
 
