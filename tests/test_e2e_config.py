@@ -83,8 +83,8 @@ def _server_cmd(port: int) -> list:
         MODEL_PATH,
         "--port",
         str(port),
-        "--disable-cuda-graph",
-        "--disable-piecewise-cuda-graph",
+        "--disable-decode-cuda-graph",
+        "--disable-prefill-cuda-graph",
         "--mem-fraction-static",
         "0.4",
     ]

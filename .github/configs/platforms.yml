@@ -54,6 +54,7 @@ platforms:
       - .github/configs/nvidia.yml
       - tests/platforms/nvidia.yaml
       - docker/cuda/
+      - examples/
     exempt_from_global:
       - sglang_fl/dispatch/config/nvidia.yaml
       - .github/scripts/nvidia/

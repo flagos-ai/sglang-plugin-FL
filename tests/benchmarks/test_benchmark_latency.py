@@ -3,7 +3,6 @@
 """Smoke test for SGLang one-batch latency benchmark."""
 
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -16,8 +15,7 @@ def test_benchmark_latency(tmp_path):
     params = dict(case.get("parameters", {}))
 
     result_file = tmp_path / "latency_result.jsonl"
-    entrypoint = Path(__file__).with_name("bench_one_batch_with_plugins.py")
-    command = [sys.executable, str(entrypoint)]
+    command = [sys.executable, "-m", "tests.benchmarks.bench_one_batch_with_plugins"]
     command.extend(to_cli_args(params))
     command.extend(["--result-filename", str(result_file)])
 

@@ -1,5 +1,7 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
 import torch
 
 import sglang_fl.dispatch.bridge.topk as bridge
@@ -35,3 +37,24 @@ def test_topk_bridge_forwards_kwargs_to_call_op(monkeypatch) -> None:
         "num_token_non_padded": num_token_non_padded,
         "expert_location_dispatch_info": expert_info,
     }
+
+
+@pytest.mark.parametrize("option", ["dynamic_expert_bias", "router_logits_partials"])
+def test_topk_special_modes_reach_upstream_router(monkeypatch, option):
+    native = Mock()
+    monkeypatch.setattr(bridge, "call_op", Mock(side_effect=AssertionError))
+    hidden, logits, extra, count, placement = (object() for _ in range(5))
+    output = bridge.topk_bridge(
+        SimpleNamespace(forward_cuda=native),
+        hidden,
+        logits,
+        num_token_non_padded=count,
+        expert_location_dispatch_info=placement,
+        **{option: extra},
+    )
+    assert output is native.return_value
+    native.assert_called_once()
+    assert native.call_args.args == (hidden, logits)
+    assert native.call_args.kwargs[option] is extra
+    assert native.call_args.kwargs["num_token_non_padded"] is count
+    assert native.call_args.kwargs["expert_location_dispatch_info"] is placement

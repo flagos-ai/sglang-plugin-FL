@@ -164,6 +164,11 @@ elif _is_nvidia:
 else:
     _PLATFORM_SERVER_ARGS = []
 
+_EAGER_GRAPH_ARGS = (
+    ["--disable-decode-cuda-graph", "--disable-prefill-cuda-graph"] if _is_nvidia
+    else ["--disable-cuda-graph", "--disable-piecewise-cuda-graph"]
+)
+
 # ─── Configuration ───────────────────────────────────────────────────────────
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/Qwen3.6-27B")
@@ -635,8 +640,7 @@ def run_master(args):
         str(args.nccl_port),
         "--mem-fraction-static",
         _MEM_FRACTION_STATIC,
-        "--disable-cuda-graph",
-        "--disable-piecewise-cuda-graph",
+        *_EAGER_GRAPH_ARGS,
         "--trust-remote-code",
         *_PLATFORM_SERVER_ARGS,
     ]
@@ -753,8 +757,7 @@ def run_worker(args):
         str(args.nccl_port),
         "--mem-fraction-static",
         _MEM_FRACTION_STATIC,
-        "--disable-cuda-graph",
-        "--disable-piecewise-cuda-graph",
+        *_EAGER_GRAPH_ARGS,
         "--trust-remote-code",
         *_PLATFORM_SERVER_ARGS,
     ]

@@ -83,10 +83,11 @@ a100:
     e2e:
       # E2E cases grouped by CI stage (pr / nightly / weekly; ported from
       # vllm-plugin-FL #581): pr runs on every pull request (inference +
-      # serving core); nightly adds the concurrent smoke; weekly falls
-      # back to nightly when no weekly key is defined.
+      # serving + concurrent). Weekly inherits nightly unless overridden.
       # Each case points to tests/models/<model>/<case>.yaml.
       pr:
+        concurrent:
+          qwen3_6: ["35b_a3b_tp4_nograph", "27b_tp4_nograph"]
         inference:
           qwen3_6: ["35b_a3b_tp4_nograph", "27b_tp4_nograph"]
         serving:

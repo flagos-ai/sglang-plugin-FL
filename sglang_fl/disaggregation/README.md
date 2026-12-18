@@ -9,7 +9,7 @@ Source layout:
 | File | Role |
 |---|---|
 | `patch.py` | Registers `flagcx` as a valid `--disaggregation-transfer-backend` value, injects the `TransferBackend` enum member, and wraps `get_kv_class` |
-| `conn.py` | `FlagcxKVManager` / `FlagcxKVSender` / `FlagcxKVReceiver` / `FlagcxKVBootstrapServer` |
+| `conn_v1.py` / `conn.py` | SGLang 1.0 control protocol with the FlagCX transport / legacy 0.5 connector |
 | `transfer_engine.py` | `FlagCXTransferEngine` — memory registration and batched one-sided writes via `flagcxP2pBatchWriteSync` |
 
 The plugin is auto-loaded through its setuptools entry point, and Layer 4 is enabled by default
@@ -33,15 +33,28 @@ The plugin is auto-loaded through its setuptools entry point, and Layer 4 is ena
 1. Follow [sglang-plugin-FL/README.md](https://github.com/flagos-ai/sglang-plugin-FL/blob/main/README.md)
    to install the required packages. Note: `sglang[all]>=0.5.11` is required.
 
-2. Make sure FlagCX builds cleanly:
+2. The NVIDIA 1.0 [CI image](../../docker/cuda/containerfile) builds
+   [FlagCX](../../docker/cuda/build-flagcx.sh) with CUDA, NCCL and RDMA headers.
+   Both roles must load the Python bindings and shared library from the same
+   checkout. For a manual build, set `DEVICE_HOME` and `CCL_HOME` to the CUDA
+   and NCCL roots and run
 
    ```bash
    git clone https://github.com/flagos-ai/FlagCX.git
-   cd FlagCX && make USE_NVIDIA=1
+   git -C FlagCX checkout --detach 5420beeddea4b83802fa01dab5c0f861c54b2400
+   git -C FlagCX submodule update --init --recursive
+   export FLAGCX_PATH="$(realpath FlagCX)"
+   make -C "$FLAGCX_PATH" USE_NVIDIA=1 USE_IBUC=1 DEVICE_HOME="$DEVICE_HOME" CCL_HOME="$CCL_HOME"
+   export LD_LIBRARY_PATH="$FLAGCX_PATH/build/lib:$CCL_HOME/lib:$DEVICE_HOME/lib64:${LD_LIBRARY_PATH:-}"
    ```
 
    If the build fails on your platform, see
    https://github.com/flagos-ai/FlagCX/blob/main/docs/getting_started.md
+
+   Run `torchrun --standalone --nproc-per-node=2 docker/cuda/flagcx_smoke.py`
+   from the plugin checkout. Expect 3.0 on each rank. Validate KV transfer
+   separately by sending a request through the router and checking the
+   prefill transfer counters and both server logs.
 
 3. **Install `sglang-router`**: `pip install sglang-router`.
 

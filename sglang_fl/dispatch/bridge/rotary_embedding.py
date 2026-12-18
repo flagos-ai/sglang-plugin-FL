@@ -52,8 +52,13 @@ def rotary_embedding_bridge(
 
     Handles SGLang-specific parameter translation before delegating to dispatch.
     """
-    # fused_set_kv_buffer_arg requires native kernel (HIP-specific optimization)
+    # The PyTorch fallback cannot write the KV buffers. On NVIDIA only the
+    # CUDA implementation accepts fused_args and performs that side effect.
     if fused_set_kv_buffer_arg is not None:
+        if query.is_cuda and torch.version.hip is None:
+            return self.forward_cuda(
+                positions, query, key, offsets, fused_set_kv_buffer_arg
+            )
         return self.forward_native(
             positions, query, key, offsets, fused_set_kv_buffer_arg
         )

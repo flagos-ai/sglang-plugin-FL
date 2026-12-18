@@ -1,10 +1,13 @@
 import math
+from unittest.mock import Mock
 
+import pytest
 import torch
 
 import sglang_fl.dispatch.bridge.fla_chunk as chunk_bridge
 import sglang_fl.dispatch.bridge.fla_fused_recurrent as recurrent_bridge
 import sglang_fl.dispatch.bridge.fla_packed_decode as packed_bridge
+from sglang_fl.dispatch import fla_patch
 
 
 def test_chunk_gated_delta_rule_bridge_forwards_default_scale(monkeypatch) -> None:
@@ -134,3 +137,38 @@ def test_packed_decode_bridge_forwards_keyword_arguments(monkeypatch) -> None:
     assert kwargs["out"] is out
     assert kwargs["ssm_state_indices"] is ssm_state_indices
     assert kwargs["use_qk_l2norm_in_kernel"] is True
+
+
+@pytest.mark.parametrize("mode", ["inplace_update", "graph", "mapped"])
+def test_chunk_modes_forward_original_buffers_to_native(monkeypatch, mode):
+    tensor = torch.ones(1, 2, 1, 4)
+    options = {
+        "inplace_update": {"inplace_update": False},
+        "graph": {
+            "chunk_indices": torch.tensor([[0, 0]]),
+            "chunk_offsets": torch.tensor([0, 1]),
+        },
+        "mapped": {
+            "out": torch.empty_like(tensor),
+            "output_indices": torch.tensor([1, 0]),
+        },
+    }[mode]
+    native = Mock()
+    monkeypatch.setattr(fla_patch, "_originals", {"chunk_gated_delta_rule": native})
+    monkeypatch.setattr(chunk_bridge, "call_op", Mock(side_effect=AssertionError))
+    result = chunk_bridge.chunk_gated_delta_rule_bridge(*([tensor] * 5), **options)
+    native.assert_called_once()
+    assert result is native.return_value
+    for name, value in options.items():
+        assert native.call_args.kwargs[name] is value
+
+
+def test_recurrent_last_positional_argument_is_l2norm(monkeypatch):
+    dispatch = Mock()
+    monkeypatch.setattr(recurrent_bridge, "call_op", dispatch)
+    x = torch.ones(1, 2, 1, 4)
+    recurrent_bridge.fused_recurrent_gated_delta_rule_bridge(
+        x, x, x, x, x, 0.5, None, False, None, True
+    )
+    assert dispatch.call_args.kwargs["use_qk_l2norm_in_kernel"] is True
+    assert dispatch.call_args.kwargs["ssm_state_indices"] is None

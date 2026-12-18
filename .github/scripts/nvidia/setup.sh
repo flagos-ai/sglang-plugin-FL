@@ -4,12 +4,21 @@
 set -euo pipefail
 git config --global --add safe.directory "$(pwd)"
 echo "=== Installing sglang-plugin-FL (CUDA) ==="
-# The upstream runtime is based on Ubuntu 24.04 and marks its system Python as
-# externally managed (PEP 668). This is an ephemeral CI container, so install
-# only the editable plugin and explicitly preserve every pinned dependency.
+# The upstream image puts its /opt/sglang virtual environment first on PATH.
+# Install only the editable plugin, without re-resolving the runtime.
 python3 -m pip install \
-    --break-system-packages --no-deps --no-build-isolation -e .
+    --no-deps --no-build-isolation -e .
 python3 .github/scripts/nvidia/verify_environment.py \
     --require-gpu --require-ci --min-gpus 4
 echo "=== Installation complete ==="
-python3 -c "import sglang_fl; print(f'sglang_fl {sglang_fl.__name__} loaded')"
+git rev-parse HEAD
+python3 - <<'PY'
+import pathlib
+import sglang
+import sglang_fl
+
+print("Loaded", sglang.__file__, sglang_fl.__file__)
+assert pathlib.Path(sglang_fl.__file__).resolve().parent == pathlib.Path.cwd() / "sglang_fl"
+PY
+echo "=== Checking two-rank native FlagCX all-reduce ==="
+timeout 180s torchrun --standalone --nproc-per-node=2 /usr/local/bin/sglang-fl-flagcx-smoke.py

@@ -16,12 +16,15 @@
 prefer: flagos
 
 # Keep TopK on SGLang's complete forward_cuda path so its output-format,
-# symmetric-memory, and waterfill handling remain intact. Other OOT bridges
-# remain enabled.
+# symmetric-memory, and waterfill handling remain intact. FlagTree 0.8
+# rejects next_power_of_2 in the FlagGems RoPE kernel. Retain CUDA RMSNorm
+# and native linear together to limit BF16 drift on Qwen3-0.6B.
 oot_blacklist:
   - TopK
+  - RotaryEmbedding
+  - RMSNorm
 
-# FlagGems master currently does not match the PyTorch/SGLang 0.5.18
+# The pinned FlagGems revision does not match the PyTorch/SGLang
 # contracts for these operators:
 #   - slice: weight loading passes an explicit start/end without step.
 #   - masked_scatter_: Qwen3.5/3.6 text-only requests use an empty
@@ -29,6 +32,13 @@ oot_blacklist:
 #   - index_put_/_index_put_impl_: SGLang clears Mamba cache slots with
 #     scalar indexed assignment; FlagGems materializes a multi-GiB broadcast
 #     tensor and can OOM under concurrent hybrid-model inference.
+#   - index_fill_: SGLang 1.0 clears deferred Mamba slots via index_fill_.
+#     FlagGems 3d8fd1287 faults on Qwen3.6-27B TP4 on A100.
+#   - index_backward: the same revision passes a function as a dispatch
+#     key during registration, triggering a TypeError in each worker.
+#   - pow_scalar and reciprocal: keep RoPE inverse frequencies on native
+#     CUDA. With both overrides, the Qwen3-0.6B fixed-prefix logprob error
+#     reaches 0.092 on A100. With both native it stays below 1e-6.
 #   - count_nonzero: was observed to produce incorrect concurrent multimodal
 #     responses for Qwen3.6-35B-A3B with multi-node pipeline parallelism on
 #     FlagGems 5.3.6.dev0+g8ea5925; sequential requests remained correct.
@@ -41,4 +51,9 @@ flagos_blacklist:
   - index_put_
   - _index_put_impl_
   - count_nonzero
+  - index_fill_
+  - index_backward
+  - pow_scalar
+  - reciprocal
   - mm
+  - linear

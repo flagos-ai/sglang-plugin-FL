@@ -12,18 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Cross-platform compatibility checks for the SGLang 0.5.18 upgrade."""
+"""Platform compatibility checks for SGLang 0.5.18 and 1.0."""
 
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
+import torch
 
 # Import SGLang first, matching its real entry-point lifecycle. Importing the
 # plugin platform module directly while ``sglang.__init__`` is still pending
 # reverses the platform-discovery order and can create an artificial cycle.
 pytest.importorskip("sglang")
 
+from sglang.srt.platforms.interface import SRTPlatform
 from sglang_fl.platform import PlatformFL
 
 
@@ -101,8 +103,13 @@ def test_non_nvidia_piecewise_backend_remains_unsupported(
     platform = _platform(vendor, device_type)
 
     assert platform.support_piecewise_cuda_graph() is False
-    with pytest.raises(NotImplementedError):
-        platform.get_piecewise_backend_cls()
+    # SGLang 1.0 expresses "no platform backend" as None; older releases
+    # signal the same result by raising NotImplementedError.
+    if hasattr(PlatformFL, "capabilities"):
+        assert platform.get_piecewise_backend_cls() is None
+    else:
+        with pytest.raises(NotImplementedError):
+            platform.get_piecewise_backend_cls()
 
 
 def test_ascend_uses_npu_fused_op_fallback_key() -> None:
@@ -211,3 +218,54 @@ def test_dsa_and_legacy_nsa_factories_are_aliases(monkeypatch) -> None:
 
     platform = _platform("nvidia", "cuda")
     assert platform.get_dsa_kv_pool_cls() is platform.get_nsa_kv_pool_cls()
+
+
+def _platform_for(monkeypatch, vendor, device):
+    info = SimpleNamespace(
+        vendor_name=vendor, device_type=device, device_count=2, dispatch_key="CUDA"
+    )
+    monkeypatch.setattr("sglang_fl.utils.get_device_info", lambda: info)
+    return PlatformFL()
+
+
+@pytest.mark.skipif(not hasattr(SRTPlatform, "capabilities"), reason="1.0 API")
+def test_cuda_capabilities_do_not_leak_to_cuda_alias(monkeypatch):
+    from sglang.srt.platforms.cuda import CudaSRTPlatform
+
+    cuda = _platform_for(monkeypatch, "nvidia", "cuda")
+    alias = _platform_for(monkeypatch, "metax", "cuda")
+    assert cuda.supports_speculative_algorithm("EAGLE")
+    assert not cuda.supports_speculative_algorithm("DFLASH")
+    assert not alias.supports_speculative_algorithm("EAGLE")
+    assert cuda.support_mamba_cache_extra_buffer()
+    assert not alias.support_mamba_cache_extra_buffer()
+    assert cuda.capabilities == CudaSRTPlatform.capabilities
+    assert alias.capabilities.graph_capture
+    assert not alias.capabilities.supports_pynccl
+    assert not alias.capabilities.hicache_device_kernels
+    assert not alias.capabilities.piecewise_graph
+    assert all(cuda.get_kv_pool_cls(kind=k) is None for k in ("mha", "mla", "dsa"))
+
+
+def test_cuda_memory_and_identity_queries(monkeypatch):
+    cuda = _platform_for(monkeypatch, "nvidia", "cuda")
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device: 4096)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda i: SimpleNamespace(uuid=f"id{i}")
+    )
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: f"gpu{i}")
+    assert cuda.get_current_memory_usage(torch.device("cuda:1")) == 4096
+    assert cuda.get_device_uuid(1) == "id1"
+    assert cuda.get_device_name(1) == "gpu1"
+
+
+@pytest.mark.skipif(not hasattr(SRTPlatform, "capabilities"), reason="1.0 API")
+def test_one_visible_device_reindexes_and_restores(monkeypatch):
+    import os
+
+    cuda = _platform_for(monkeypatch, "nvidia", "cuda")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5,3")
+    with cuda.reindex_device_id(1) as device_id:
+        assert device_id == 0
+        assert os.environ["CUDA_VISIBLE_DEVICES"] == "3"
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "5,3"

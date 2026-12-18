@@ -36,6 +36,10 @@ Chip vendors only need to implement a backend class + `register_ops.py`. The dis
 
 ## Environment
 
+**NVIDIA 1.0 development branch** uses the [CUDA CI image](docker/cuda/containerfile) based on `lmsysorg/sglang:v1.0.0`. It retains Torch 2.14.1+cu130 and replaces standalone Triton with FlagTree 0.8.0 (Triton 3.6.0). This leaves Torch's Triton 3.8 dependency unsatisfied. The installation instructions and results below describe the 0.5.18 baseline.
+
+On A100, run `bash .github/scripts/nvidia/setup.sh` in the CI image to verify revisions, GPU execution and [FlagCX](sglang_fl/disaggregation/README.md). Run `python tests/run.py --platform nvidia --device a100 --stage nightly --scope all` and `python .github/scripts/nvidia/acceptance.py examples`. Check both two-node examples separately on the same commit.
+
 | Package | Version |
 |---------|---------|
 | SGLang | 0.5.18 |
@@ -48,7 +52,7 @@ Chip vendors only need to implement a backend class + `register_ops.py`. The dis
 | Python | 3.12 |
 | CUDA runtime | 13.0 |
 
-This table is the current **NVIDIA CUDA** target. MUSA CI uses SGLang v0.5.18
+This table records the previous **NVIDIA CUDA** environment. MUSA CI uses SGLang v0.5.18
 with vendor Torch 2.9.0; see the [MUSA empty container recipe](docker/mthreads/empty-0.5.18.containerfile).
 The Ascend target has also been upgraded to SGLang v0.5.18 on the CANN 8.5 /
 torch_npu 2.8 empty runtime.
@@ -107,7 +111,7 @@ were not available in the shared model directory.
 
 ## Quick Start
 
-### Option A: Standard Install (NVIDIA CUDA)
+### Option A: Standard Install (NVIDIA CUDA, historical 0.5.18 baseline)
 
 1. Prepare an SGLang v0.5.18 NVIDIA environment with the dependency versions
    listed above. The official `lmsysorg/sglang:v0.5.18-runtime` image is a
@@ -325,7 +329,7 @@ op_backends:
   rms_norm: [vendor, flagos, reference]
 ```
 
-Expected dispatch log: `RMSNorm → vendor(vendor.nvidia)`, `SiluAndMul → flagos(flagos)`.
+Expected dispatch log: `rms_norm → vendor.cuda`, `silu_and_mul → default.flagos`.
 
 **3. Use pure PyTorch reference for all ops** (useful for precision debugging):
 

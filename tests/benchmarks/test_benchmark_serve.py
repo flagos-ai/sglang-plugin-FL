@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from tests.benchmarks.utils import (
+    benchmark_module,
     load_benchmark_case,
     read_last_jsonl,
     run_command,
@@ -45,7 +46,7 @@ def test_benchmark_serve(tmp_path):
         command = [
             sys.executable,
             "-m",
-            "sglang.bench_serving",
+            benchmark_module("serving"),
             "--host",
             server.host,
             "--port",
@@ -66,5 +67,3 @@ def test_benchmark_serve(tmp_path):
         assert data.get("completed", 0) == expected
     errors = [err for err in data.get("errors", []) if err]
     assert not errors
-
-

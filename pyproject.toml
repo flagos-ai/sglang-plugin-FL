@@ -27,7 +27,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cuda = ["sglang==0.5.18"]
+cuda = [
+    "sglang==1.0.0",
+    "flag-gems @ git+https://github.com/flagos-ai/FlagGems.git@3d8fd1287ebed3259b9f752667cb6778c23993b5",
+]
 
 [project.entry-points."sglang.srt.platforms"]
 sglang_fl = "sglang_fl:activate_platform"

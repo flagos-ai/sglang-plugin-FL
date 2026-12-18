@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from sglang_fl import _apply_vendor_patches
+from sglang_fl import _apply_vendor_early_patches, _apply_vendor_patches
 
 
 class TestApplyVendorPatches:
@@ -55,20 +55,19 @@ class TestApplyVendorPatches:
         assert "vendor patch loaded" in caplog.text
         assert "mthreads.patch" in caplog.text
 
-    def test_nvidia_vendor_loads_patch(
-        self, caplog, mock_device_detector, inject_vendor_module
-    ):
-        """The nvidia detector must route to the nvidia patch module."""
-        patch_path = (
+    def test_nvidia_uses_upstream_without_patch(self, caplog, mock_device_detector):
+        """An absent NVIDIA vendor patch is an explicit supported state."""
+        patch_dir = (
             Path(__file__).resolve().parents[3]
-            / "sglang_fl/dispatch/backends/vendor/nvidia/patch.py"
+            / "sglang_fl/dispatch/backends/vendor/nvidia"
         )
-        assert patch_path.is_file()
+        assert not (patch_dir / "patch.py").exists()
+        assert not (patch_dir / "patches" / "mamba_pool.py").exists()
         mock_device_detector("nvidia")
-        inject_vendor_module("nvidia", "patch")
+        _apply_vendor_early_patches("nvidia")
         with caplog.at_level(logging.INFO, logger="sglang_fl"):
             _apply_vendor_patches()
-        assert "vendor patch loaded" in caplog.text
+        assert "vendor patch absent" in caplog.text
         assert "nvidia.patch" in caplog.text
 
     def test_absent_when_patch_missing(self, caplog, mock_device_detector):
