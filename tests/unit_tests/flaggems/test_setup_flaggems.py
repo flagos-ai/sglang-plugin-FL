@@ -340,6 +340,9 @@ def test_nvidia_config_has_only_required_flaggems_safety_fallbacks() -> None:
         "_index_put_impl_",
         "count_nonzero",
         "index_fill_",
+        "index_backward",
+        "pow_scalar",
+        "reciprocal",
         "mm",
         "linear",
     ]
