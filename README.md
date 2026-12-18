@@ -71,6 +71,7 @@ The tables below summarize the current support status of end-to-end verified mod
 | Iluvatar | Supported | - |
 | Kunlunxin | Supported | - |
 | Tsingmicro | Supported | - |
+| MetaX | Supported | - |
 
 ## Quick Start
 
