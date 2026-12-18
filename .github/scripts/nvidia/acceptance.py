@@ -32,8 +32,11 @@ def check_matrix(matrix):
     check_cases(json.loads(groups[0]["cases"]))
 
 
-def check_log(text, *, concurrent=False):
-    if "FlagGems enable" not in text:
+def check_log(text, *, concurrent=False, proof=""):
+    if (
+        "FlagGems enable" not in text
+        and "[EXEC] aten_registration \u2192 flaggems" not in proof
+    ):
         raise ValueError("Missing FlagGems activation")
     if re.search(
         r"Traceback \(most recent call last\)|resource_tracker:|CommunicatorFL creation failed|backend=torch.distributed|FlagCX communicator (creation|init) failed",
@@ -77,8 +80,10 @@ def execute(name, command, *, env=None, concurrent=False, example=False):
             raise ValueError(f"{name}: missing or skipped tests")
     # Serving has its own captured server log and dispatch assertions.
     if example or concurrent or name.startswith("inference-"):
-        check_log(text, concurrent=concurrent or name.endswith("_concurrent"))
         proof = dispatch.read_text(errors="replace")
+        check_log(
+            text, concurrent=concurrent or name.endswith("_concurrent"), proof=proof
+        )
         for marker in ("[OOT-DISPATCH]", "[EXEC] all_reduce \u2192 flagcx"):
             if marker not in proof:
                 raise ValueError(f"{name}: missing execution evidence for {marker}")

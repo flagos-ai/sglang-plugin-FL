@@ -50,6 +50,14 @@ def test_reject_incomplete_or_failed_runs(bad):
         GATE["check_log"](bad, concurrent=True)
 
 
+def test_spawned_engine_must_prove_registration_and_clean_shutdown():
+    text = LOG.replace("FlagGems enable", "")
+    proof = "[EXEC] aten_registration \u2192 flaggems"
+    GATE["check_log"](text, concurrent=True, proof=proof)
+    with pytest.raises(ValueError):
+        GATE["check_log"](text + "resource_tracker: leaked", proof=proof)
+
+
 @pytest.mark.parametrize("code", [0, 3])
 def test_mtp_runner_preserves_child_result(tmp_path, code):
     script = tmp_path / "example.py"

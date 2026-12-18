@@ -329,7 +329,7 @@ op_backends:
   rms_norm: [vendor, flagos, reference]
 ```
 
-Expected dispatch log: `RMSNorm → vendor(vendor.nvidia)`, `SiluAndMul → flagos(flagos)`.
+Expected dispatch log: `rms_norm → vendor.cuda`, `silu_and_mul → default.flagos`.
 
 **3. Use pure PyTorch reference for all ops** (useful for precision debugging):
 

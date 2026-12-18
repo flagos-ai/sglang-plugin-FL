@@ -331,7 +331,7 @@ op_backends:
   rms_norm: [vendor, flagos, reference]
 ```
 
-预期 dispatch 日志：`RMSNorm → vendor(vendor.nvidia)`，`SiluAndMul → flagos(flagos)`。
+预期 dispatch 日志：`rms_norm → vendor.cuda`，`silu_and_mul → default.flagos`。
 
 **3. 所有算子使用纯 PyTorch 参考实现**（精度调试场景）：
 

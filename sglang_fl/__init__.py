@@ -568,6 +568,13 @@ def _setup_flaggems(config: dict = None):
         flag_gems.enable(**fg_kwargs)
         logger.info("FlagGems enable: ALL ATen ops replaced with Triton kernels")
 
+    # Spawned engines suppress INFO logs. Record successful registration
+    # separately from individual operator selection in the dispatch trace.
+    if os.environ.get("SGLANG_FL_DISPATCH_LOG"):
+        from sglang_fl.dispatch.logger_manager import log_exec
+
+        log_exec("aten_registration", "flaggems")
+
     # Filter gems_aten log to only record Layer 1 (ATen dispatch) calls.
     # Exclude Layer 2 flagos calls (flag_gems.fused.*, flag_gems.modules.*)
     # so the log purely reflects ATen operator replacement.

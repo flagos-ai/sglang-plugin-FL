@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from sglang_fl import _apply_vendor_patches
+from sglang_fl import _apply_vendor_early_patches, _apply_vendor_patches
 
 
 class TestApplyVendorPatches:
@@ -62,7 +62,9 @@ class TestApplyVendorPatches:
             / "sglang_fl/dispatch/backends/vendor/nvidia"
         )
         assert not (patch_dir / "patch.py").exists()
+        assert not (patch_dir / "patches" / "mamba_pool.py").exists()
         mock_device_detector("nvidia")
+        _apply_vendor_early_patches("nvidia")
         with caplog.at_level(logging.INFO, logger="sglang_fl"):
             _apply_vendor_patches()
         assert "vendor patch absent" in caplog.text
