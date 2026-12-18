@@ -114,7 +114,10 @@ def run_examples():
                 "CONCURRENT_N": "16",
                 "ATTENTION_BACKEND": "triton",
             }
-            execute(name, [f"examples/{name}.py"], env=env, example=True)
+            command = [f"examples/{name}.py"]
+            if kind == "mtp_inference":
+                command.insert(0, str(Path(__file__).with_name("mtp.py")))
+            execute(name, command, env=env, example=True)
 
 
 def main(task, device="a100", stage="nightly"):

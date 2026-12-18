@@ -28,6 +28,9 @@ def test_cuda_capabilities_do_not_leak_to_cuda_alias(monkeypatch):
 
     cuda = platform_for(monkeypatch, "nvidia", "cuda")
     alias = platform_for(monkeypatch, "metax", "cuda")
+    assert cuda.supports_speculative_algorithm("EAGLE")
+    assert not cuda.supports_speculative_algorithm("DFLASH")
+    assert not alias.supports_speculative_algorithm("EAGLE")
     assert cuda.support_mamba_cache_extra_buffer()
     assert not alias.support_mamba_cache_extra_buffer()
     assert cuda.capabilities == CudaSRTPlatform.capabilities

@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 
 import pytest
 
@@ -46,3 +48,23 @@ def test_reject_incomplete_or_failed_runs(bad):
     GATE["check_log"](LOG, concurrent=True)
     with pytest.raises(ValueError):
         GATE["check_log"](bad, concurrent=True)
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_mtp_runner_preserves_child_result(tmp_path, code):
+    script = tmp_path / "example.py"
+    script.write_text(
+        "import multiprocessing as mp, sys\n"
+        "assert sys.argv == [__file__]\n"
+        "assert mp.parent_process() is not None\n"
+        "print('ran example')\n"
+        f"sys.exit({code})\n"
+    )
+    result = subprocess.run(
+        [sys.executable, ROOT / ".github/scripts/nvidia/mtp.py", script],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == code, result.stderr
+    assert "ran example" in result.stdout
+    assert "resource_tracker:" not in result.stderr

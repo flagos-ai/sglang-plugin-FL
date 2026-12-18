@@ -164,6 +164,14 @@ class PlatformFL(SRTPlatform):
             return False
         return self._device_type == "cuda"
 
+    def supports_speculative_algorithm(self, algorithm: str) -> bool:
+        """Allow the CUDA EAGLE path used by the Qwen3.6 MTP example."""
+        return (
+            self._vendor_name == "nvidia"
+            and self._device_type == "cuda"
+            and algorithm == "EAGLE"
+        )
+
     def support_mamba_cache_extra_buffer(self) -> bool:
         """NVIDIA uses SGLang's native Mamba pool and snapshot kernels."""
         return self._vendor_name == "nvidia" and self._device_type == "cuda"
