@@ -153,7 +153,9 @@ def test_mamba_prefill_retains_triton_on_nvidia(monkeypatch, vendor):
     from types import SimpleNamespace
 
     platforms = pytest.importorskip("sglang.srt.platforms")
-    monkeypatch.setattr(platforms, "current_platform", SimpleNamespace(vendor_name=vendor))
+    monkeypatch.setattr(
+        platforms, "current_platform", SimpleNamespace(vendor_name=vendor)
+    )
     monkeypatch.setattr(sglang_fl, "_get_bridge_map", dict)
 
     class Conv:

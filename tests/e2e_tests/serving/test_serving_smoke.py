@@ -306,6 +306,7 @@ def test_plugin_dispatch_activity(server, base_url, headers, plugin_dispatch_log
     if (
         os.getenv("FL_TEST_PLATFORM") == "nvidia"
         and os.getenv("SGLANG_FL_DIST_BACKEND") == "flagcx"
-        and int(_CFG.engine.get("tp_size", _CFG.engine.get("tensor_parallel_size", 1))) > 1
+        and int(_CFG.engine.get("tp_size", _CFG.engine.get("tensor_parallel_size", 1)))
+        > 1
     ):
         assert "[EXEC] all_reduce \u2192 flagcx" in logs, logs
