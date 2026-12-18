@@ -61,7 +61,7 @@ def test_mtp_runner_preserves_child_result(tmp_path, code):
         f"sys.exit({code})\n"
     )
     result = subprocess.run(
-        [sys.executable, ROOT / ".github/scripts/nvidia/mtp.py", script],
+        [sys.executable, ROOT / ".github/scripts/nvidia/acceptance.py", "mtp", script],
         capture_output=True,
         text=True,
     )

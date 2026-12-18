@@ -33,16 +33,28 @@ The plugin is auto-loaded through its setuptools entry point, and Layer 4 is ena
 1. Follow [sglang-plugin-FL/README.md](https://github.com/flagos-ai/sglang-plugin-FL/blob/main/README.md)
    to install the required packages. Note: `sglang[all]>=0.5.11` is required.
 
-2. For the 1.0 NVIDIA build and runtime checks, follow the [pinned FlagCX build guide](../../docs/nvidia-flagcx.md). The equivalent build flags are:
+2. The NVIDIA 1.0 [CI image](../../docker/cuda/containerfile) builds
+   [FlagCX](../../docker/cuda/build-flagcx.sh) with CUDA, NCCL and RDMA headers.
+   Both roles must load the Python bindings and shared library from the same
+   checkout. For a manual build, set `DEVICE_HOME` and `CCL_HOME` to the CUDA
+   and NCCL roots and run
 
    ```bash
    git clone https://github.com/flagos-ai/FlagCX.git
-    cd FlagCX && git checkout --detach 5420beeddea4b83802fa01dab5c0f861c54b2400
-    make USE_NVIDIA=1 USE_IBUC=1
+   git -C FlagCX checkout --detach 5420beeddea4b83802fa01dab5c0f861c54b2400
+   git -C FlagCX submodule update --init --recursive
+   export FLAGCX_PATH="$(realpath FlagCX)"
+   make -C "$FLAGCX_PATH" USE_NVIDIA=1 USE_IBUC=1 DEVICE_HOME="$DEVICE_HOME" CCL_HOME="$CCL_HOME"
+   export LD_LIBRARY_PATH="$FLAGCX_PATH/build/lib:$CCL_HOME/lib:$DEVICE_HOME/lib64:${LD_LIBRARY_PATH:-}"
    ```
 
    If the build fails on your platform, see
    https://github.com/flagos-ai/FlagCX/blob/main/docs/getting_started.md
+
+   Run `torchrun --standalone --nproc-per-node=2 docker/cuda/flagcx_smoke.py`
+   from the plugin checkout. Expect 3.0 on each rank. Validate KV transfer
+   separately by sending a request through the router and checking the
+   prefill transfer counters and both server logs.
 
 3. **Install `sglang-router`**: `pip install sglang-router`.
 

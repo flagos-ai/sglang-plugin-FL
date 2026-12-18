@@ -1,9 +1,11 @@
 """Fail closed on missing NVIDIA A100 examples, modes and pytest results."""
 
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 from xml.etree import ElementTree
@@ -116,7 +118,7 @@ def run_examples():
             }
             command = [f"examples/{name}.py"]
             if kind == "mtp_inference":
-                command.insert(0, str(Path(__file__).with_name("mtp.py")))
+                command[:0] = [__file__, "mtp"]
             execute(name, command, env=env, example=True)
 
 
@@ -152,5 +154,19 @@ def main(task, device="a100", stage="nightly"):
         execute(name, command, concurrent=task == "concurrent")
 
 
+def run_mtp(path):
+    sys.argv = [path]
+    runpy.run_path(path, run_name="__main__")
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "mtp":
+        # Engine.shutdown kills all descendants on 1.0. A spawned child
+        # shares its parent's tracker across MTP and baseline shutdown.
+        child = multiprocessing.get_context("spawn").Process(
+            target=run_mtp, args=(sys.argv[2],)
+        )
+        child.start()
+        child.join()
+        sys.exit(child.exitcode)
     main(*sys.argv[1:])
