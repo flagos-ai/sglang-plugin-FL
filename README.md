@@ -48,62 +48,33 @@ Chip vendors only need to implement a backend class + `register_ops.py`. The dis
 | Python | 3.12 |
 | CUDA runtime | 13.0 |
 
-This table is the current **NVIDIA CUDA** target. MUSA CI uses SGLang v0.5.18
-with vendor Torch 2.9.0; see the [MUSA empty container recipe](docker/mthreads/empty-0.5.18.containerfile).
-The Ascend target has also been upgraded to SGLang v0.5.18 on the CANN 8.5 /
-torch_npu 2.8 empty runtime.
+This table is the current **NVIDIA CUDA** reference environment (the validated H100 setup replaces the PyTorch-bundled Triton package with FlagTree 0.6.2a1). For other chips' SGLang v0.5.18 empty runtimes, container recipes, and deployment notes, see [`docker/`](./docker/).
 
-The Hygon BW1000 upgrade keeps the documented DTK device stack and adds a
-[SGLang 0.5.18 empty container recipe](docker/hygon/empty-0.5.18.containerfile).
-Both Qwen3.6-27B and Qwen3.6-35B-A3B passed the BW1000 TP2 eager and
-full decode graph inference, serving, and concurrent matrix (12/12 runs).
-Both models also passed physical two-node TP2/PP2 eager text/vision and
-concurrent validation, including natural scheduler shutdown over FlagCX Socket.
-See the [Hygon deployment and validation notes](docker/hygon/README.md) for
-source/image identities, pipeline shutdown verification, and coverage limits.
-Run `.github/scripts/hygon/verify_environment.py --require-gpu` and the
-`hygon` / `bw1000` or `bw1000_graph` test profiles in a new environment.
+## Supported Models and Chips
 
-The Iluvatar CoreX 0.5.18 empty adaptation builds on `9dc518f478`, including
-[PR #132](https://github.com/flagos-ai/sglang-plugin-FL/pull/132). Its native
-GDN/MoE implementations remain the default; `FUSED_PROFILE=flagos` selects the
-separate FlagGems fused-op acceptance path. See the
-[Iluvatar guide](docker/iluvatar/README.md) for the container and configuration.
-An isolated CoreX environment on host 211 passed 30 GPU operator tests across
-the native and FlagGems paths, including packed decode graph replay, plus 12
-runtime tests. TP4 model, multi-GPU communication, pipeline and throughput
-acceptance still need available devices. The test image is published as
-`harbor.baai.ac.cn/plugin/sglang-plugin-fl:0.5.18-iluvatar-ci`; automatic GPU CI
-uses its pinned digest and still requires a real full acceptance result.
+The tables below summarize the current support status of end-to-end verified models and chips.
 
-The TsingMicro TX8110 (TXDA) upgrade keeps the vendor stack (torch_txda,
-FlagTree 0.7.1a1+tsingmicro3.6, runtime/CCL 0.30279.6) and adds a
-[SGLang 0.5.18 empty container recipe](docker/tsingmicro/empty-0.5.18.containerfile).
-Qwen3.6-27B and Qwen3.6-35B-A3B passed TP8 offline, concurrent and serving
-runs with answers identical to SGLang 0.5.11, and two-node TP8/PP2 runs.
-See the [TsingMicro deployment and validation notes](docker/tsingmicro/README.md)
-for device selection, plugin defaults, known issues and coverage limits. The
-`tsingmicro` CI platform is configured but disabled until its image and runner
-are available.
+### Supported Models
 
-The validated H100 environment removes the Triton package installed with
-PyTorch and uses FlagTree 0.6.2a1 as its Triton 3.6-compatible compiler. The
-verified FlagGems master snapshot handles `to_copy` on H100.
+| Model | Status | Weights | Reference |
+|-------|--------|---------|-----------|
+| Qwen3.6-27B | Supported | [Qwen/Qwen3.6-27B](https://huggingface.co/Qwen/Qwen3.6-27B) | [example](./examples/qwen3_6_27b_offline_inference.py) |
+| Qwen3.6-35B-A3B | Supported | [Qwen/Qwen3.6-35B-A3B](https://huggingface.co/Qwen/Qwen3.6-35B-A3B) | [example](./examples/qwen3_6_35b_a3b_offline_inference.py) |
 
-## Model Validation Status
+### Supported Chips
 
-| Model | TP | Status |
-|-------|-----|--------|
-| Qwen3.6-27B (Hybrid Attention + FLA) | tp=2 | Verified on H100 with v0.5.18 |
-| Qwen3.6-35B-A3B (MoE, 256 experts) | tp=2 | Verified on H100 with v0.5.18 |
-| Qwen2.5-14B-Instruct | tp=8 | v0.5.18 rerun pending |
-
-The v0.5.18 H100 validation kept both FlagGems ATen replacement and fused-op
-dispatch enabled. Qwen3.6-27B passed normal and streaming chat, forced 128-token
-decode, and four concurrent requests. Qwen3.6-35B-A3B passed normal chat,
-forced 128-token decode, and four concurrent requests. Decode CUDA Graph was
-enabled in both TP=2 runs. The Qwen2.5 rerun remains pending because its weights
-were not available in the shared model directory.
+| Chip Vendor | Status | Reference |
+|-------------|--------|-----------|
+| NVIDIA | Supported | - |
+| Ascend | Supported | - |
+| Moore Threads | Supported | - |
+| T-Head | Supported | - |
+| Enflame | Supported | - |
+| Hygon | Supported | - |
+| Iluvatar | Supported | - |
+| Kunlunxin | Supported | - |
+| Tsingmicro | Supported | - |
+| MetaX | Supported | - |
 
 ## Quick Start
 
@@ -132,8 +103,6 @@ export FLAGCX_PATH="$PWD"
 ### Option B: Empty Install (Multi-Chip / Non-CUDA)
 
 For running on non-NVIDIA hardware (Ascend, MUSA, etc.), use SGLang's **empty install** mode. This installs SGLang's pure Python code without pulling in CUDA-specific dependencies (torch, torchao, flashinfer, etc.), avoiding conflicts with vendor-specific PyTorch builds.
-
-> **Requires**: [sglang-FL](https://github.com/flagos-ai/sglang-FL) with `srt_empty` support, or upstream SGLang once the [empty PR](https://github.com/sgl-project/sglang/pull/31300) is merged.
 
 ```bash
 # Step 1: Install the vendor runtime stack (varies by chip)
@@ -182,9 +151,9 @@ python -m sglang.launch_server \
 > - `ascend` — Huawei Ascend optimized attention (use on NPU hardware)
 > - If not set, defaults to `flashinfer` on CUDA-like devices — **will fail** in empty environments without flashinfer installed
 
-`SGLANG_FL_DENY_VENDORS` is a coverage-audit switch, not a default Empty-mode setting. For example, `SGLANG_FL_DENY_VENDORS=cuda` intentionally removes `vendor.cuda`. Operators that are not yet implemented by FlagOS or a genuine torch reference are then expected to report `No available implementation`. FLA and Fused MoE require an implementation validated for the selected platform. Iluvatar keeps its native backend by default and offers a separate FlagGems profile; both paths require their own acceptance results.
+`SGLANG_FL_DENY_VENDORS` is a coverage-audit switch, not a default Empty-mode setting. For example, `SGLANG_FL_DENY_VENDORS=cuda` intentionally removes `vendor.cuda`. Operators that are not yet implemented by FlagOS or a genuine torch reference are then expected to report `No available implementation`. FLA and Fused MoE require an implementation validated for the selected platform.
 
-**Why empty install?** In short, SGLang's default `pyproject.toml` hard-pins `torch==2.11.0`, `torchao`, `flashinfer`, etc., which conflicts with vendor-specific PyTorch. Empty install strips these out, letting each vendor bring their own torch.
+**Why empty install?** In short, SGLang's default `pyproject.toml` hard-pins CUDA-specific dependencies (`torch`, `torchao`, `flashinfer`, etc.), which conflict with vendor-specific PyTorch builds. Empty install strips these out, letting each vendor bring their own torch.
 
 ### Download Models
 
@@ -258,11 +227,11 @@ For most use cases, the defaults work out of the box. When you need to customize
 
 ### YAML Config File
 
-The plugin ships a [`config/sample.yaml`](sglang_fl/config/sample.yaml) with all available options. Copy it and customize:
+The plugin ships per-platform default configs under [`sglang_fl/dispatch/config/`](sglang_fl/dispatch/config/) (e.g., [`nvidia.yaml`](sglang_fl/dispatch/config/nvidia.yaml)). Copy one and customize:
 
 ```bash
-# Copy the sample config
-cp $(python -c "from sglang_fl.config import _CONFIG_DIR; print(_CONFIG_DIR / 'sample.yaml')") my_config.yaml
+# Copy a platform config as a starting point
+cp $(python -c "from sglang_fl.dispatch.config.utils import _CONFIG_DIR; print(_CONFIG_DIR / 'nvidia.yaml')") my_config.yaml
 
 # Edit as needed, then launch with it
 SGLANG_FL_CONFIG=./my_config.yaml python -m sglang.launch_server \
@@ -621,28 +590,31 @@ The plugin scans `dispatch/backends/vendor/*/register_ops.py` at startup. If `is
 
 | Vendor | Directory | Hardware Detection |
 |--------|-----------|-------------------|
-| NVIDIA CUDA | `vendor/cuda/` | `sgl_kernel` importable |
-| Huawei Ascend | `vendor/ascend/` | `torch_npu` importable |
+| NVIDIA CUDA / T-Head (PPU) | `vendor/cuda/` (patches in `vendor/nvidia/`, `vendor/thead/`) | `torch.cuda.is_available()` and `vendor_name in {"nvidia", "thead"}` |
+| Huawei Ascend | `vendor/ascend/` | `torch.npu.is_available()` |
+| Moore Threads (MUSA) | `vendor/mthreads/` | `torch.musa.is_available()` |
+| Enflame (GCU) | `vendor/enflame/` | `torch.gcu.is_available()` |
+| Hygon (HCU) | `vendor/hygon/` | `hasattr(torch, "__hcu_version__")` and CUDA available |
+| Iluvatar (CoreX) | `vendor/iluvatar/` | `hasattr(torch, "corex")` and CUDA available |
+| Kunlunxin (XPU) | `vendor/kunlunxin/` | `torch_xmlir.xpu.is_available()` and `KL3` |
+| Tsingmicro (TXDA) | `vendor/tsingmicro/` | `torch.txda.is_available()` |
+| MetaX | `vendor/metax/` | FlagGems `DeviceDetector().vendor_name == "metax"` |
 | Template | `vendor/template/` | Always False (reference only) |
 
 ## Project Structure
 
 ```
-sglang_fl/
+sglang-plugin-FL/
 ├── pyproject.toml                    # Package config + entry_points registration
 └── sglang_fl/
     ├── __init__.py                   # Plugin entry: FlagGems + dispatch init + communicator hooks
     ├── platform.py                   # PlatformFL (device identity, memory, graph capture)
+    ├── disaggregation/               # FlagCX PD-disaggregation KV transfer backend
     ├── distributed/                  # Communication module (aligned with vllm-plugin-FL)
     │   ├── __init__.py
     │   ├── communicator.py           # CommunicatorFL (FlagCX / torch.distributed wrapper)
     │   └── device_communicators/
     │       └── flagcx.py             # FlagCX-specific communicator
-    ├── config/
-    │   ├── __init__.py               # YAML config loader with platform auto-detection
-    │   ├── sample.yaml               # Full example config with all options documented
-    │   ├── nvidia.yaml               # NVIDIA CUDA platform defaults
-    │   └── ascend.yaml               # Ascend platform defaults (with blacklists)
     └── dispatch/                     # Op dispatch system (aligned with vllm-plugin-FL)
         ├── __init__.py               # Public API: call_op(), resolve_op()
         ├── types.py                  # OpImpl, BackendImplKind, BackendPriority
@@ -652,24 +624,32 @@ sglang_fl/
         ├── builtin_ops.py            # Registration orchestrator
         ├── ops.py                    # FLBackendBase ABC (op signature definitions)
         ├── logger_manager.py         # Logging with SGLANG_FL_LOG_LEVEL
+        ├── config/                   # Platform YAML configs (nvidia, ascend, musa, hygon, ...)
         ├── bridge/                   # SGLang ↔ dispatch parameter translation
-        │   ├── __init__.py
-        │   ├── silu_and_mul.py       # forward_cuda(self, x) → call_op("silu_and_mul", obj, x)
-        │   ├── rms_norm.py           # Handles post_residual_addition
-        │   └── rotary_embedding.py   # Extracts cos/sin from cos_sin_cache, handles offsets
+        │   ├── silu_and_mul.py
+        │   ├── rms_norm.py
+        │   ├── gemma_rms_norm.py
+        │   ├── rotary_embedding.py
+        │   ├── mrotary_embedding.py
+        │   ├── topk.py
+        │   ├── fused_moe.py
+        │   └── fla_*.py              # Gated Delta Rule (FLA) bridges
         └── backends/
             ├── __init__.py           # Backend ABC
-            ├── flaggems/             # DEFAULT backend (FlagGems Triton kernels)
-            │   ├── flaggems.py
-            │   ├── register_ops.py
-            │   └── impl/             # activation.py, normalization.py, rotary.py
+            ├── flagos/               # DEFAULT backend (FlagGems Triton kernels)
             ├── reference/            # REFERENCE backend (PyTorch native, always available)
-            │   ├── reference.py
-            │   ├── register_ops.py
-            │   └── impl/             # activation.py, normalization.py, rotary.py
             └── vendor/               # VENDOR backends (auto-discovered)
-                ├── ascend/           # Huawei Ascend NPU (torch_npu)
-                ├── cuda/             # NVIDIA CUDA (sgl_kernel)
+                ├── ascend/
+                ├── cuda/
+                ├── enflame/
+                ├── hygon/
+                ├── iluvatar/
+                ├── kunlunxin/
+                ├── metax/
+                ├── mthreads/
+                ├── nvidia/
+                ├── thead/
+                ├── tsingmicro/
                 └── template/         # Template for new vendors
 ```
 
