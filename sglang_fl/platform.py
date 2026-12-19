@@ -103,6 +103,26 @@ class PlatformFL(SRTPlatform):
         # Resolve distributed backend
         self._dist_backend = self._resolve_dist_backend()
 
+        # SGLang >=0.5.2x reads `current_platform.capabilities` before major
+        # code-path selection; every field defaults to the conservative False,
+        # so an OOT platform that does not declare capabilities loses decode
+        # CUDA graph capture (graph_capture), Triton kernel paths
+        # (supports_triton), piecewise prefill compilation and HiCache device
+        # kernels. On CUDA-class devices this platform wraps the full native
+        # CUDA stack, so expose the native CUDA capability set.
+        try:
+            from sglang.srt.platforms.interface import PlatformCapabilities
+
+            if self._device_type == "cuda":
+                self.capabilities = PlatformCapabilities(
+                    supports_triton=True,
+                    graph_capture=True,
+                    piecewise_graph=True,
+                    hicache_device_kernels=True,
+                )
+        except ImportError:
+            pass  # SGLang without PlatformCapabilities: nothing to declare
+
         logger.info(
             "PlatformFL initialized: vendor=%s, device=%s, dist_backend=%s, count=%d",
             self._vendor_name,
