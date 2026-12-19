@@ -152,6 +152,17 @@ class PlatformFL(SRTPlatform):
     def is_out_of_tree(self) -> bool:
         return True
 
+    def support_mamba_cache_extra_buffer(self) -> bool:
+        """Mamba/GDN cache state snapshots (SGLang >=0.5.2x mamba_hook).
+
+        SGLang's mamba_hook asserts this platform capability before enabling
+        the extra_buffer radix-cache strategy for hybrid linear-attention
+        models (Qwen3.5/3.6/3.8 GDN family). On NVIDIA CUDA the underlying
+        kernels fully support Mamba cache snapshots, and this platform wraps
+        the CUDA stack on NVIDIA, so delegate to the CUDA device check.
+        """
+        return self._device_type == "cuda" and self._vendor_name == "nvidia"
+
     def get_compile_backend(self, mode: str | None = None):
         """Return the compilation backend for this platform.
 
