@@ -29,6 +29,7 @@ def chunk_gated_delta_rule_cuda(
     cu_seqlens: Optional[torch.LongTensor] = None,
     head_first: bool = False,
     use_qk_l2norm_in_kernel: bool = False,
+    inplace_update: bool = True,
 ):
     """CUDA vendor implementation - uses SGLang's native triton kernel."""
     native_op = _get_native_fla_op("chunk_gated_delta_rule")
@@ -44,6 +45,7 @@ def chunk_gated_delta_rule_cuda(
         cu_seqlens=cu_seqlens,
         head_first=head_first,
         use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+        inplace_update=inplace_update,
     )
 
 

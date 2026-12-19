@@ -78,11 +78,18 @@ def chunk_gated_delta_rule_flagos(
     cu_seqlens: Optional[torch.LongTensor] = None,
     head_first: bool = False,
     use_qk_l2norm_in_kernel: bool = False,
+    inplace_update: bool = True,
 ):
     """Return (output, None, chunk_states), updating indexed cache slots.
 
     SGLang stores states as [V, K], whereas FlagGems' chunk kernels use [K, V].
     The intermediate states must use SGLang's fixed 64-token chunk size too.
+
+    ``inplace_update`` (SGLang >=0.5.2x): when True (the CUDA-path default),
+    final per-slot states are written back into ``initial_state`` in place and
+    the state slot of the return tuple is None — this implementation's
+    original contract. When False, the in-place write is skipped and the
+    final state is returned in that slot for the caller to write back.
     """
     cumsum_solve, recompute, recurrent, output_kernel = _chunk_kernels()
     if head_first:
@@ -152,7 +159,7 @@ def chunk_gated_delta_rule_flagos(
         cu_seqlens=cu_seqlens,
         chunk_size=64,
     )
-    if indices is not None:
+    if indices is not None and inplace_update:
         state_to_copy = final_state[valid].transpose(-1, -2).to(initial_state.dtype)
         if hasattr(torch, "corex"):
             # FlagGems index_copy_ derives destination offsets from source strides.
@@ -160,7 +167,16 @@ def chunk_gated_delta_rule_flagos(
         initial_state.index_copy_(0, indices[valid], state_to_copy)
     if head_first:
         output = output.transpose(1, 2)
-    return output.to(q.dtype), None, h.transpose(-1, -2).contiguous()
+    if inplace_update:
+        return output.to(q.dtype), None, h.transpose(-1, -2).contiguous()
+    # inplace_update=False: caller owns the write-back; return final states
+    # (transposed back to SGLang's [V, K] layout) in the state slot.
+    final_out = (
+        final_state[valid].transpose(-1, -2).to(q.dtype)
+        if indices is not None
+        else final_state.transpose(-1, -2).to(q.dtype)
+    )
+    return output.to(q.dtype), final_out, h.transpose(-1, -2).contiguous()
 
 
 def fused_recurrent_gated_delta_rule_flagos(
