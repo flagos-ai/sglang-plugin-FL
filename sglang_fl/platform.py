@@ -31,6 +31,8 @@ Environment variables:
 import importlib
 import logging
 import os
+from importlib.machinery import PathFinder
+from importlib.util import find_spec
 from typing import Optional
 
 import torch
@@ -70,6 +72,18 @@ _ATTN_BACKEND_MAP = {
 }
 
 
+def _has_flashinfer_external_cuda() -> bool:
+    flashinfer = find_spec("flashinfer")
+    return (
+        flashinfer is not None
+        and flashinfer.submodule_search_locations is not None
+        and PathFinder.find_spec(
+            "flashinfer.external_cuda", flashinfer.submodule_search_locations
+        )
+        is not None
+    )
+
+
 class PlatformFL(SRTPlatform):
     """FlagGems-based multi-chip platform for SGLang.
 
@@ -100,6 +114,16 @@ class PlatformFL(SRTPlatform):
 
         # Resolve distributed backend
         self._dist_backend = self._resolve_dist_backend()
+
+        if getattr(self, "is_nvidia_torch_fl", False) and hasattr(self, "capabilities"):
+            from msgspec.structs import replace
+
+            self.capabilities = replace(
+                self.capabilities,
+                supports_triton=True,
+                graph_capture=self.support_cuda_graph(),
+                supports_flashinfer=_has_flashinfer_external_cuda(),
+            )
 
         logger.info(
             "PlatformFL initialized: vendor=%s, device=%s, dist_backend=%s, count=%d",
@@ -233,6 +257,12 @@ class PlatformFL(SRTPlatform):
 
     def get_graph_runner_cls(self) -> type:
         """Return graph runner class for this platform."""
+        if getattr(self, "is_nvidia_torch_fl", False):
+            from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
+                DecodeCudaGraphRunner,
+            )
+
+            return DecodeCudaGraphRunner
         if self._device_type == "npu":
             from sglang.srt.hardware_backend.npu.graph_runner.npu_graph_runner import (
                 NPUGraphRunner,
@@ -242,6 +272,13 @@ class PlatformFL(SRTPlatform):
         from sglang.srt.model_executor.cuda_graph_runner import CudaGraphRunner
 
         return CudaGraphRunner
+
+    def get_full_graph_backend_cls(self):
+        if getattr(self, "is_nvidia_torch_fl", False):
+            from sglang_fl.nvidia_cuda_graph import TorchFLCudaGraphBackend
+
+            return TorchFLCudaGraphBackend
+        return None
 
     def get_mha_kv_pool_cls(self) -> type:
         if self._device_type == "npu":
@@ -301,6 +338,12 @@ class PlatformFL(SRTPlatform):
                 CudaGraphRunner works unchanged
         - gcu:  CudaGraphRunner overrides _capture_graph
         """
+        if getattr(self, "is_nvidia_torch_fl", False):
+            from torch_fl import _C
+
+            return hasattr(SRTPlatform, "get_full_graph_backend_cls") and hasattr(
+                _C, "_capture_cuda_graph"
+            )
         return self._device_type in ("cuda", "npu", "musa", "gcu")
 
     def support_piecewise_cuda_graph(self) -> bool:
@@ -327,6 +370,17 @@ class PlatformFL(SRTPlatform):
         decorators live, which inject OOT backends into sglang's
         ``ATTENTION_BACKENDS`` dict. See ``vendor/template/`` for a skeleton.
         """
+        if getattr(self, "is_nvidia_torch_fl", False) and _has_flashinfer_external_cuda():
+            from flashinfer.external_cuda import register_external_cuda_device
+
+            device = self._info.torch_device_fn
+            register_external_cuda_device(
+                self._device_type,
+                get_device_properties=device.get_device_properties,
+                get_raw_stream=device.get_raw_stream,
+                to_dlpack=device.to_cuda_dlpack,
+            )
+
         vendor_module = (
             f"sglang_fl.dispatch.backends.vendor.{self._vendor_name}.register_platform"
         )
