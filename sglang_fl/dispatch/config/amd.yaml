@@ -31,3 +31,15 @@ flagos_blacklist:
   - count_nonzero
   - mm
   - addmm
+
+# Radeon GPUs have 64 KB of shared memory, but FlagGems' fused MoE Triton config
+# needs 144 KB, so MoE models crash with OutOfResources once several requests run
+# concurrently. Keep these ops on the vendor implementations instead of the
+# generic flagos ones, as the other vendor configs do.
+op_backends:
+  chunk_gated_delta_rule:
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - vendor
+  fused_moe:
+    - vendor
