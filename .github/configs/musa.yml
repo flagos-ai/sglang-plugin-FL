@@ -3,7 +3,7 @@
 
 platform: musa
 
-# Docker image for this hardware
+# Full MUSA 5.2 stack for the z7hp7 runner pool (host driver 5.2.0).
 ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl:0.2.0-musa-ci
 
 # Runner labels for this hardware
