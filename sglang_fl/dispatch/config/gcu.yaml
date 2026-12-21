@@ -8,6 +8,7 @@ flagos_blacklist:
   - masked_scatter_
   - index_put_
   - _index_put_impl_
+  - index
   - reciprocal
   - repeat_interleave_self_int
   - _unique2
