@@ -245,6 +245,11 @@ def main() -> int:
         if changed:
             e2e_matrix = filter_e2e_by_changes(e2e_matrix, changed)
 
+    if args.platform == "nvidia" and not args.changed_files:
+        from nvidia.acceptance import check_matrix
+
+        check_matrix(e2e_matrix)
+
     e2e_json = json.dumps(e2e_matrix, separators=(",", ":"))
 
     set_output("e2e", e2e_json)

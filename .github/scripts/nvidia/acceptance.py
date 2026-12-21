@@ -127,9 +127,7 @@ def run_examples():
             execute(name, command, env=env, example=True)
 
 
-def main(task, device="a100", stage="nightly"):
-    if task == "matrix":
-        return check_matrix(json.loads(os.environ["MATRIX"]))
+def main(task, device="a100", stage="pr"):
     if task == "examples":
         return run_examples()
     cases = json.loads(os.environ["CASES"])

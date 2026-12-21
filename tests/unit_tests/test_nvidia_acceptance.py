@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = runpy.run_path(str(ROOT / ".github/scripts/nvidia/acceptance.py"))
@@ -82,3 +83,25 @@ def test_mtp_runner_preserves_child_result(tmp_path, monkeypatch, code):
     assert result.returncode == code, result.stderr
     assert "ran example" in result.stdout
     assert "resource_tracker:" not in result.stderr
+
+
+def test_manual_pr_ci_selects_one_enabled_platform(monkeypatch, capsys):
+    workflow = yaml.safe_load(
+        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    )
+    trigger = workflow.get("on", workflow.get(True))
+    choice = trigger["workflow_dispatch"]["inputs"]["platform"]
+    assert choice["type"] == "choice" and choice["default"] == "nvidia"
+    router = runpy.run_path(str(ROOT / ".github/scripts/detect_platforms.py"))
+    assert set(choice["options"]) == set(router["from_registry"](None))
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    for platform in choice["options"]:
+        assert f"test-{platform}" in workflow["jobs"]
+        assert router["main"](["--platform", platform]) == 0
+        assert (
+            capsys.readouterr().out.splitlines()[0]
+            == f"platforms={json.dumps([platform])}"
+        )
+    for invalid in ("", "all", "nvidia,ascend", "unknown"):
+        with pytest.raises(SystemExit, match="2"):
+            router["main"](["--platform", invalid])
