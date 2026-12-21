@@ -411,7 +411,7 @@ def test_optional_kernel_capabilities_are_probed_per_operator(monkeypatch):
     registry = OpRegistry()
     register_builtins(registry)
     impls = registry.snapshot().impls_by_op
-    assert impls["silu_and_mul"][0].is_available()
+    assert impls["rms_norm"][0].is_available()
     for name in (
         "chunk_gated_delta_rule",
         "fused_recurrent_gated_delta_rule",
