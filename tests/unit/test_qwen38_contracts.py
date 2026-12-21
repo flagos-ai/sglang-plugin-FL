@@ -99,6 +99,7 @@ def test_burst_timeout_mixed_and_repeat(monkeypatch):
 
 
 def test_wave_prefill_coalescing_lockstep(monkeypatch):
+    monkeypatch.delenv("SGLANG_DP_WAVE_COALESCE_STEPS", raising=False)
     monkeypatch.setitem(
         sys.modules,
         "sglang.srt.runtime_context",
@@ -139,12 +140,14 @@ def test_wave_prefill_coalescing_lockstep(monkeypatch):
     assert coalesce.should_defer_wave_prefill(scheduler, running)
     assert scheduler._fl_wave_defer_steps == 1
 
-    # Once all 4 DP groups free 2 slots each (8 x 4096 == 32768 admissible tokens),
+    # Once all 4 DP groups free 4 slots each (16 x 4096 == 65536 admissible tokens),
     # all ranks release immediately in lockstep.
-    running.batch_size = lambda: 14
-    peers[:] = [(d, 14, 0, 2, 8192, 1, 0) for d in (1, 2, 3)]
+    running.batch_size = lambda: 12
+    waiting.extend(SimpleNamespace(origin_input_ids=range(4096)) for _ in range(2))
+    peers[:] = [(d, 12, 0, 4, 16384, 1, 0) for d in (1, 2, 3)]
     assert not coalesce.should_defer_wave_prefill(scheduler, running)
     assert scheduler._fl_wave_defer_steps == 0
+    del waiting[2:]
 
     # Bounded step cap releases a single trailing request without deadlock.
     monkeypatch.setenv("SGLANG_DP_WAVE_COALESCE_STEPS", "2")
@@ -178,7 +181,7 @@ def test_burst_full_chunk_readiness(monkeypatch):
     assert not coalesce.defer_long_prefill(scheduler, running)
 
 
-@pytest.mark.parametrize("size", [65535, 65536, 65537, 131073])
+@pytest.mark.parametrize("size", [32767, 32768, 32769, 65537, 131073])
 @pytest.mark.parametrize("inplace", [False, True])
 def test_chunking(monkeypatch, size, inplace):
     data = torch.arange(size).view(-1, 1)
@@ -231,9 +234,9 @@ def test_chunking(monkeypatch, size, inplace):
     assert (result is x) == inplace
     torch.testing.assert_close(data if inplace else result, expected)
     expected_calls = []
-    for offset in range(0, size, 65536):
-        expected_calls.append(min(65536, size - offset))
-    assert calls == (expected_calls if size > 65536 else [size])
+    for offset in range(0, size, 32768):
+        expected_calls.append(min(32768, size - offset))
+    assert calls == (expected_calls if size > 32768 else [size])
 
 
 def test_scope_and_failing_dispatch(monkeypatch):
@@ -643,3 +646,200 @@ def test_router_delegates_before_launch_without_mutating_config(
     assert args["num_token_non_padded"] is n
     kernels.topk_softmax.assert_not_called()
     kernels.topk_sigmoid.assert_not_called()
+
+
+def test_flagos_qwen4_registers_prefill_moe_and_kkt_ops():
+    from sglang_fl.dispatch.backends.flagos.qwen4 import OP_NAMES
+
+    for op_name in (
+        "qwen4_gdn_kkt_solve",
+        "qwen4_moe_prefill_g1_silu",
+        "qwen4_moe_prefill_g1_silu_packed",
+        "qwen4_moe_unperm_sum",
+    ):
+        assert op_name in OP_NAMES
+
+
+def test_musa_yaml_blacklists_foreach_copy_and_max():
+    from pathlib import Path
+
+    import yaml
+
+    import sglang_fl
+
+    cfg_path = (
+        Path(sglang_fl.__file__).resolve().parent / "dispatch" / "config" / "musa.yaml"
+    )
+    data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    blacklist = set(data.get("flagos_blacklist", ()))
+    assert "_foreach_copy_" in blacklist
+    assert "max" in blacklist
+
+
+def test_gdn_target_verify_musa_contract_guards(monkeypatch):
+    from sglang_fl.dispatch.backends.vendor.mthreads import qwen38 as vendor
+
+    calls = []
+
+    def fake_mate_decode(**kw):
+        calls.append(kw)
+        b, t = kw["q"].shape[:2]
+        hv = kw["v"].shape[2]
+        return torch.ones((b, t, hv, 128), dtype=torch.bfloat16), kw["state"]
+
+    monkeypatch.setattr(vendor, "_get_mate_gdn_decode", lambda: fake_mate_decode)
+
+    def make_inputs(B=4, T=4, device_type="musa", cache_steps=4):
+        class FakeTensor(torch.Tensor):
+            @property
+            def device(self):
+                return SimpleNamespace(type=device_type)
+
+        def wrap(t):
+            return t.as_subclass(FakeTensor)
+
+        q = wrap(torch.zeros((1, B * T, 8, 128), dtype=torch.bfloat16))
+        k = wrap(torch.zeros((1, B * T, 8, 128), dtype=torch.bfloat16))
+        v = wrap(torch.zeros((1, B * T, 24, 128), dtype=torch.bfloat16))
+        a = wrap(torch.zeros((B * T, 24), dtype=torch.bfloat16))
+        b = wrap(torch.zeros((B * T, 24), dtype=torch.bfloat16))
+        a_log = wrap(torch.zeros((24,), dtype=torch.float32))
+        dt_bias = wrap(torch.zeros((24,), dtype=torch.float32))
+        ssm = wrap(torch.zeros((16, 24, 128, 128), dtype=torch.float32))
+        idx = wrap(torch.arange(B, dtype=torch.int32))
+        cu = wrap(torch.arange(0, (B + 1) * T, T, dtype=torch.int32))
+        inter = wrap(torch.zeros((16, cache_steps, 24, 128, 128), dtype=torch.float32))
+        inter_idx = wrap(torch.arange(B, dtype=torch.int32))
+        return dict(
+            A_log=a_log,
+            dt_bias=dt_bias,
+            q=q,
+            k=k,
+            v=v,
+            a=a,
+            b=b,
+            ssm_states=ssm,
+            cache_indices=idx,
+            query_start_loc=cu,
+            intermediate_states_buffer=inter,
+            intermediate_state_indices=inter_idx,
+            cache_steps=cache_steps,
+            retrieve_parent_token=None,
+        )
+
+    original = Mock(return_value="fallback")
+    inp = make_inputs()
+
+    # Outside Qwen3.8 forward context -> must fall back.
+    assert vendor._gdn_target_verify_musa(original, object(), **inp) == "fallback"
+    assert len(calls) == 0
+    assert original.call_count == 1
+
+    tok = vendor._active.set(True)
+    try:
+        # Eligible linear MTP verify -> routes to MATE.
+        out = vendor._gdn_target_verify_musa(original, object(), **inp)
+        assert tuple(out.shape) == (1, 16, 24, 128)
+        assert len(calls) == 1
+        assert calls[0]["state_layout"] == "VK"
+        assert calls[0]["disable_state_update"] is True
+        assert calls[0]["use_qk_l2norm"] is True
+
+        # Tree verify (retrieve_parent_token != None) -> falls back.
+        inp_tree = dict(
+            inp, retrieve_parent_token=torch.zeros((4, 4), dtype=torch.int32)
+        )
+        assert (
+            vendor._gdn_target_verify_musa(original, object(), **inp_tree) == "fallback"
+        )
+        assert original.call_count == 2
+
+        # stable_rows=True -> falls back.
+        assert (
+            vendor._gdn_target_verify_musa(original, object(), stable_rows=True, **inp)
+            == "fallback"
+        )
+        assert original.call_count == 3
+
+        # cache_steps=1 -> falls back.
+        inp_t1 = make_inputs(B=4, T=1, cache_steps=1)
+        assert (
+            vendor._gdn_target_verify_musa(original, object(), **inp_t1) == "fallback"
+        )
+        assert original.call_count == 4
+    finally:
+        vendor._active.reset(tok)
+
+
+def test_flagcx_all_to_all_validation():
+    from sglang_fl.distributed.device_communicators.flagcx import FlagCXCommunicator
+
+    comm = FlagCXCommunicator.__new__(FlagCXCommunicator)
+    comm.world_size = 4
+    comm.rank = 0
+    comm.device = torch.device("cpu")
+    comm.device_group = None
+    comm.flagcx = None
+
+    msg = "FlagCX all_to_all requires contiguous same-dtype tensors"
+    with pytest.raises(ValueError, match=msg):
+        comm.all_to_all(
+            torch.empty(4, dtype=torch.float32),
+            torch.empty(4, dtype=torch.bfloat16),
+        )
+    with pytest.raises(ValueError, match=msg):
+        comm.all_to_all(
+            torch.empty((4, 2), dtype=torch.bfloat16),
+            torch.empty((8, 2), dtype=torch.bfloat16),
+        )
+    with pytest.raises(ValueError, match=msg):
+        comm.all_to_all(
+            torch.empty(6, dtype=torch.bfloat16),
+            torch.empty(6, dtype=torch.bfloat16),
+        )
+    with pytest.raises(ValueError, match=msg):
+        x = torch.empty((4, 4), dtype=torch.bfloat16).t()
+        comm.all_to_all(x, x)
+
+
+def test_hybrid_prefill_moe_chunk_prefers_packed(monkeypatch):
+    from sglang_fl.dispatch.backends.vendor.mthreads import qwen38 as vendor
+
+    calls = []
+
+    def fake_g1_packed(x, w1, topk_ids, block_m=64):
+        calls.append(("g1_packed", tuple(x.shape), block_m))
+        n = topk_ids.numel()
+        return (
+            torch.zeros((n, 80), dtype=torch.bfloat16),
+            torch.arange(n, dtype=torch.int32),
+            torch.zeros((w1.shape[0],), dtype=torch.int32),
+        )
+
+    def fake_ragged(d1, w2, counts, out, gemm_mode="per_expert"):
+        calls.append(("ragged", tuple(d1.shape), gemm_mode))
+        out.zero_()
+
+    def fake_unperm(d2, inv, tw, out=None):
+        calls.append(("unperm", tuple(d2.shape)))
+        out.fill_(1.0)
+        return out
+
+    ops = {
+        "qwen4_moe_prefill_g1_silu_packed": fake_g1_packed,
+        "qwen4_moe_unperm_sum": fake_unperm,
+    }
+    monkeypatch.setattr(vendor, "resolve_op", lambda name: ops[name])
+    monkeypatch.setattr(vendor, "_get_mate_ragged_moe_gemm", lambda: fake_ragged)
+
+    x = torch.zeros((16, 256), dtype=torch.bfloat16)
+    w1 = torch.zeros((8, 160, 256), dtype=torch.bfloat16)
+    w2 = torch.zeros((8, 256, 80), dtype=torch.bfloat16)
+    tw = torch.ones((16, 4), dtype=torch.float32)
+    ids = torch.zeros((16, 4), dtype=torch.int32)
+    out = torch.empty_like(x)
+
+    vendor._run_hybrid_prefill_moe_chunk(x, w1, w2, tw, ids, out)
+    assert [c[0] for c in calls] == ["g1_packed", "ragged", "unperm"]
+    assert calls[1][2] == "per_expert"
+    assert float(out.min().item()) == 1.0
