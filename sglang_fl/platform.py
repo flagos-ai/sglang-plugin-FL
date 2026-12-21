@@ -142,6 +142,10 @@ class PlatformFL(SRTPlatform):
         """Report the concrete device even though this is an OOT platform."""
         return self._device_type == "npu"
 
+    def is_musa(self) -> bool:
+        """Preserve MUSA identity for SRT while keeping the platform out of tree."""
+        return self._device_type == "musa"
+
     def is_cuda_alike(self) -> bool:
         """True for devices that expose CUDA-compatible APIs."""
         # Iluvatar uses CUDA API but is not NVIDIA
@@ -283,6 +287,14 @@ class PlatformFL(SRTPlatform):
         Falls back to "torch_native" (PyTorch SDPA) for vendors not in the map.
         """
         return _ATTN_BACKEND_MAP.get(self._vendor_name, "torch_native")
+
+    def get_full_graph_backend_cls(self):
+        """Scope the MUSA allocator workaround to the FL-owned duplex worker."""
+        if self.is_musa() and getattr(self, "_duplex_graph_active", False):
+            from .duplex.graph import MusaFullGraphBackend
+
+            return MusaFullGraphBackend
+        return None
 
     def get_graph_runner_cls(self) -> type:
         """Return graph runner class for this platform."""

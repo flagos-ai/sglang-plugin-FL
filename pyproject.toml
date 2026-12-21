@@ -27,7 +27,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+duplex = ["einops", "numpy", "onnx>=1.18,<2", "packaging", "scipy", "soundfile>=0.12", "websockets>=15,<18"]
+duplex-test = ["onnxruntime>=1.20,<2", "pytest>=8"]
 cuda = ["sglang==0.5.18"]
+
+[project.entry-points."sglang.serve_backends"]
+fl-duplex = "sglang_fl.duplex.entry:make_backend"
 
 [project.entry-points."sglang.srt.platforms"]
 sglang_fl = "sglang_fl:activate_platform"
@@ -40,6 +45,7 @@ include = ["sglang_fl*"]
 
 [tool.setuptools.package-data]
 "sglang_fl.dispatch.config" = ["*.yaml"]
+"sglang_fl.duplex.audio.token2wav" = ["THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
 
 [tool.ruff]
 # Folders excluded from lint + format. These hold pre-existing issues that are
