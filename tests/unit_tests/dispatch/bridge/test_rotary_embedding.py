@@ -1,8 +1,11 @@
+import sys
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 import sglang_fl.dispatch.bridge.rotary_embedding as bridge
+from sglang_fl.dispatch.backends.vendor.cuda.impl.rotary import rotary_embedding_cuda
 
 
 def test_rotary_embedding_bridge_extracts_cache_and_forwards(monkeypatch) -> None:
@@ -111,3 +114,43 @@ def test_rotary_embedding_bridge_falls_through_for_fused_kv_arg() -> None:
     )
 
     assert result is expected
+
+
+@pytest.mark.parametrize("is_neox", [True, False])
+def test_partial_rope_calls_cuda_kernel_with_original_cache(monkeypatch, is_neox):
+    # Match the unified kernel's keyword-only is_neox and [tokens, heads, dim].
+    cache = torch.arange(12, dtype=torch.float32).view(3, 4)
+    positions = torch.tensor([2, 0])
+    q = torch.zeros(2, 16, dtype=torch.bfloat16)
+    k = torch.ones(2, 8, dtype=torch.bfloat16)
+    layer = SimpleNamespace(head_size=8, is_neox_style=is_neox, cos_sin_cache=cache)
+    calls = []
+
+    def kernel(q, k, cos_sin_cache, positions, *, is_neox):
+        calls.append((cos_sin_cache, positions, is_neox))
+        assert q.shape == (2, 2, 4) and k.shape == (2, 1, 4)
+        q.fill_(3)
+        k.fill_(4)
+
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.kernels.ops.attention.rope",
+        SimpleNamespace(apply_rope_with_cos_sin_cache_inplace=kernel),
+    )
+    monkeypatch.setattr(
+        bridge,
+        "call_op",
+        lambda name, *a, **kw: rotary_embedding_cuda(*a, **kw),
+    )
+    qr, kr = bridge.rotary_embedding_bridge(layer, positions, q, k)
+    assert len(calls) == 1
+    passed_cache, passed_positions, passed_style = calls[0]
+    assert (
+        passed_cache is cache
+        and passed_positions is positions
+        and passed_style is is_neox
+    )
+    for result, shape, rotated, tail in ((qr, q.shape, 3, 0), (kr, k.shape, 4, 1)):
+        assert result.shape == shape
+        heads = result.view(2, -1, 8)
+        assert (heads[..., :4] == rotated).all() and (heads[..., 4:] == tail).all()

@@ -3,9 +3,8 @@
 
 platform: nvidia
 
-# Docker image built from docker/cuda/containerfile. Keep the SGLang version in
-# the tag so an old 0.5.11 image cannot be mistaken for the 0.5.18 CI runtime.
-ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl:0.2.0-cuda-sglang0.5.18-ci
+# Keep the SGLang version visible in job logs and pin the verified manifest.
+ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl:sglang1.0.0-cu130-torch2.14.1-flagtree0.8.0-triton3.8-ci-05739bf@sha256:d221bd79eec4c4c8a9d324eb36f5da415bc38d00db6cf3b883dd20e3560d00ae
 
 # Runner labels for this hardware
 runner_labels:
@@ -13,7 +12,9 @@ runner_labels:
 
 # Container volumes (hardware-specific paths)
 container_volumes:
-  - /mnt/airs-business/cicd/models:/data/models/Qwen
+  - /mnt/airs-business/cicd/models:/data/models/Qwen:ro
+
+e2e_max_parallel: 1
 
 # Container options (no --privileged). The NVIDIA self-hosted runner already
 # provides GPU access through its configured Docker runtime; keep the options
@@ -22,10 +23,6 @@ container_volumes:
 # and pip install needs write access to /usr/local. This matches org convention.
 # --init: tini as PID 1 reaps orphan zombies from sglang TP workers on shutdown
 # (PID 1 was tail -f /dev/null, never wait()s -> zombies pile up, kill_process_tree times out)
-# The A100 runner exercises different Triton shapes from the validated H100/H20
-# environments. Keep its provisional correctness fallbacks CI-local instead of
-# changing the NVIDIA runtime defaults. Both variables replace (not extend) the
-# plugin YAML lists, so each value includes the complete fallback set.
 container_options: >-
   --hostname sglang-plugin-fl
   --ipc=host
@@ -35,6 +32,9 @@ container_options: >-
   --user root
   -e NVIDIA_VISIBLE_DEVICES=all
   -e NVIDIA_DRIVER_CAPABILITIES=compute,utility
-  -e SGLANG_FL_FLAGOS_BLACKLIST=slice,masked_scatter_,index_put_,_index_put_impl_,count_nonzero,mm,linear,any_dim
-  -e SGLANG_FL_OOT_BLACKLIST=TopK,SiluAndMul
+  -e SGLANG_PLUGINS=sglang_fl
+  -e USE_FLAGGEMS=1
+  -e USE_FLAGTUNE=0
+  -e FLAGCX_PATH=/opt/FlagCX
+  -e SGLANG_FL_DIST_BACKEND=flagcx
   --init

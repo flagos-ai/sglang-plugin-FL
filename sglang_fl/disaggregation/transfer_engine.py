@@ -41,16 +41,16 @@ class FlagCXTransferEngine:
         # Reuse the collective communicator's FLAGCX_PATH/sys.path handling so
         # there is a single place that knows how to locate the FlagCX wrapper.
         from sglang_fl.distributed.device_communicators.flagcx import (
-            _import_flagcx_wrapper,
+            _load_collective_api,
         )
 
-        flagcx_library = _import_flagcx_wrapper()[0]
+        api, library_path = _load_collective_api()
 
         self.hostname = hostname
         self.gpu_id = gpu_id if gpu_id is not None else 0
         self.ib_device = ib_device
         current_platform.set_device(current_platform.get_device(self.gpu_id))
-        self.flagcx = flagcx_library()
+        self.flagcx = api.FLAGCXLibrary(library_path)
         self.engine = self.flagcx.flagcxP2pEngineCreate()
         self.rpc_port = self.flagcx.flagcxP2pGetRpcPort(self.engine)
         self.flagcx.flagcxP2pStartRpcServer(self.engine)
@@ -137,9 +137,11 @@ class FlagCXTransferEngine:
         buffers: List[int],
         peer_buffer_addresses: List[int],
         lengths: List[int],
+        intent=None,
     ) -> int:
         """Synchronously write data to the specified remote addresses in
-        batches. Returns 0 on success, -1 on failure."""
+        batches. FlagCX has one transfer lane (1.0 passes a scheduling intent).
+        Returns 0 on success, -1 on failure."""
         try:
             conn = self._get_conn(session_id)
             self.flagcx.flagcxP2pBatchWriteSync(
@@ -155,6 +157,11 @@ class FlagCXTransferEngine:
             )
             return -1
         return 0
+
+    def send_probe(self, session_id: str) -> int:
+        # No liveness probe in FlagCX: never report a blacklisted peer as
+        # recovered based solely on a cached local connection handle.
+        return -1
 
     def get_session_id(self):
         return self.session_id

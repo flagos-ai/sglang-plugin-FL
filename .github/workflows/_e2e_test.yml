@@ -44,6 +44,10 @@ on:
         required: false
         type: string
         default: ""
+      run_nvidia_examples:
+        description: "Run NVIDIA single-node examples alongside concurrent E2E"
+        type: boolean
+        default: false
       test_driver:
         description: "Platform test driver compatible with tests/run.py"
         required: false
@@ -109,9 +113,21 @@ jobs:
         run: bash .github/scripts/${{ inputs.platform }}/check.sh
 
       - name: Install project
+        id: install
         run: bash .github/scripts/${{ inputs.platform }}/setup.sh
 
+      - name: Run NVIDIA E2E with per-case evidence
+        if: inputs.platform == 'nvidia'
+        env:
+          CASES: ${{ inputs.cases }}
+        run: python .github/scripts/nvidia/acceptance.py ${{ inputs.task }} ${{ inputs.device }} ${{ inputs.ci_stage }}
+
+      - name: Run NVIDIA examples
+        if: inputs.run_nvidia_examples && !cancelled() && steps.install.outcome == 'success'
+        run: python .github/scripts/nvidia/acceptance.py examples
+
       - name: Run E2E tests
+        if: inputs.platform != 'nvidia'
         # The per-arch op blacklist reaches e2e/benchmark either via env_defaults
         # in tests/platforms/<platform>.yaml (nvidia/thead/musa) or via the plugin's
         # dispatch config flagos_blacklist (for example, ascend.yaml).
@@ -142,4 +158,5 @@ jobs:
             test-results-${{ inputs.platform }}.xml
             test-results-${{ inputs.platform }}.json
             ${{ inputs.test_artifact_path }}
-          if-no-files-found: ${{ inputs.test_artifact_required && 'error' || 'warn' }}
+            ${{ inputs.platform == 'nvidia' && 'nvidia-results/' || '' }}
+          if-no-files-found: ${{ (inputs.test_artifact_required || inputs.platform == 'nvidia') && 'error' || 'warn' }}

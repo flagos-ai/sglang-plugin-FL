@@ -158,6 +158,11 @@ elif _is_nvidia:
 else:
     _PLATFORM_SERVER_ARGS = []
 
+_EAGER_GRAPH_ARGS = (
+    ["--disable-decode-cuda-graph", "--disable-prefill-cuda-graph"] if _is_nvidia
+    else ["--disable-cuda-graph", "--disable-piecewise-cuda-graph"]
+)
+
 # ─── Configuration ───────────────────────────────────────────────────────────
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/Qwen3.6-35B-A3B")
@@ -620,8 +625,7 @@ def run_master(args):
         str(args.nccl_port),
         "--mem-fraction-static",
         _MEM_FRACTION_STATIC,
-        "--disable-cuda-graph",
-        "--disable-piecewise-cuda-graph",
+        *_EAGER_GRAPH_ARGS,
         "--trust-remote-code",
         *_PLATFORM_SERVER_ARGS,
     ]
@@ -737,8 +741,7 @@ def run_worker(args):
         str(args.nccl_port),
         "--mem-fraction-static",
         _MEM_FRACTION_STATIC,
-        "--disable-cuda-graph",
-        "--disable-piecewise-cuda-graph",
+        *_EAGER_GRAPH_ARGS,
         "--trust-remote-code",
         *_PLATFORM_SERVER_ARGS,
     ]
@@ -791,6 +794,12 @@ if __name__ == "__main__":
         sys.exit(1)
 
     _check_images()
+
+    if _is_nvidia and args.pp > 1:
+        # SGLang 1.0 can misidentify repeated images during concurrent
+        # TP2/PP2 requests on A100, including with the plugin disabled.
+        # Keep the text cache and allow an explicit override for retesting.
+        os.environ.setdefault("SGLANG_VLM_CACHE_SIZE_MB", "0")
 
     # Ensure network interfaces are set
     os.environ.setdefault("GLOO_SOCKET_IFNAME", "eth0")

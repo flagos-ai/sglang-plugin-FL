@@ -268,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="PATH",
         help="Newline-delimited file of changed paths for diff-based routing",
     )
+    parser.add_argument("--platform", help="Require one enabled platform")
     args = parser.parse_args(argv)
 
     changed: list[str] | None = None
@@ -293,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         platforms = from_auto_scan()
         source = "auto-scan"
+
+    if args.platform is not None:
+        if args.platform not in platforms:
+            parser.error(f"Unknown or disabled platform: {args.platform!r}")
+        platforms = [args.platform]
 
     if not platforms:
         print("::warning::No platforms detected", file=sys.stderr)

@@ -3,11 +3,9 @@
 # Scheduled full regressions live in nightly.yml / weekly.yml (ci_stage=
 # nightly / weekly); this workflow only runs the pr-stage case sets.
 #
-# Platform routing: diff-based — only platforms whose trigger_paths match the
-# PR diff are tested. Changes to shared code (see global_trigger_paths in
-# .github/configs/platforms.yml — sglang_fl/ python, tests/, benchmarks/,
-# .github/scripts, etc.) trigger all enabled platforms.
-#
+# During the dev/1.0.0 upgrade, PRs touching NVIDIA paths run NVIDIA only.
+# Manual runs select exactly one enabled platform from the registry.
+
 # PR test tiers via labels (default full, stage=pr case sets):
 #   (no label)  — full pr stage: unit + functional + e2e(pr) + benchmark(pr)
 #   ci-full     — full (explicit form of the default)
@@ -17,16 +15,34 @@
 # ci-gate is the aggregate Required Status Check candidate. It aggregates
 # lint, build, discover, and all platform test results; a discovery failure
 # fails the gate even though the platform jobs it would have spawned show as
-# skipped. Skipped platform tests (no matching runner, no label) count as
-# passing.
+# skipped. Only unselected platform jobs may be skipped.
 name: CI
 
 on:
-  # Manual only during the dev/1.0.0 bring-up. Do not schedule PR CI.
+  # Opt in only the NVIDIA paths during the dev/1.0.0 bring-up.
+  pull_request:
+    branches: [dev/1.0.0]
+    paths:
+      - ".github/configs/nvidia.yml"
+      - ".github/scripts/nvidia/**"
+      - "docker/cuda/**"
+      - "sglang_fl/dispatch/backends/vendor/cuda/**"
+      - "sglang_fl/dispatch/backends/vendor/nvidia/**"
+      - "sglang_fl/dispatch/config/nvidia.yaml"
+      - "tests/platforms/nvidia.yaml"
+      - "examples/qwen3_6_*.py"
+      - "!examples/qwen3_6_35b_a3b_mtp_inference.py"
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform for the PR test suite"
+        required: true
+        type: choice
+        default: nvidia
+        options: [nvidia, ascend, musa, iluvatar, thead, hygon, kunlunxin, enflame]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'nvidia' }}
   cancel-in-progress: true
 
 permissions:
@@ -42,6 +58,7 @@ jobs:
 
   # Hosted compatibility contracts remain independent of GPU availability.
   iluvatar-cpu-contracts:
+    if: inputs.platform == 'iluvatar'
     uses: ./.github/workflows/_iluvatar_compat_test.yml
 
   # ============================================================
@@ -52,7 +69,7 @@ jobs:
     uses: ./.github/workflows/_build_wheel.yml
 
   # ============================================================
-  # Job 4: Discover which platforms to test (diff-based routing)
+  # Job 4: Validate the selected platform
   # ============================================================
   discover:
     needs: build
@@ -68,7 +85,6 @@ jobs:
         id: checkout1
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 0
           sparse-checkout: |
             .github/configs
             .github/scripts
@@ -78,7 +94,6 @@ jobs:
         if: steps.checkout1.outcome == 'failure'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 0
           sparse-checkout: |
             .github/configs
             .github/scripts
@@ -87,7 +102,6 @@ jobs:
         if: steps.checkout2.outcome == 'failure'
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          fetch-depth: 0
           sparse-checkout: |
             .github/configs
             .github/scripts
@@ -118,29 +132,11 @@ jobs:
               out.write(f"run_e2e={str(run_e2e).lower()}\n")
               out.write(f"run_benchmark={str(run_benchmark).lower()}\n")
           EOF
-      - name: Get changed files
-        id: changed
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git diff --name-only \
-              ${{ github.event.pull_request.base.sha }}...${{ github.sha }} \
-              > /tmp/changed_files.txt
-            echo "file=/tmp/changed_files.txt" >> "$GITHUB_OUTPUT"
-            echo "Changed files:"
-            cat /tmp/changed_files.txt
-          else
-            echo "file=" >> "$GITHUB_OUTPUT"
-            echo "${{ github.event_name }} — no diff filtering"
-          fi
-      - name: Detect available platforms
+      - name: Validate the selected platform
         id: detect
-        run: |
-          if [ -n "${{ steps.changed.outputs.file }}" ]; then
-            python3 .github/scripts/detect_platforms.py \
-              --changed-files "${{ steps.changed.outputs.file }}"
-          else
-            python3 .github/scripts/detect_platforms.py
-          fi
+        env:
+          PLATFORM: ${{ github.event_name == 'pull_request' && 'nvidia' || inputs.platform }}
+        run: python3 .github/scripts/detect_platforms.py --platform "$PLATFORM"
 
   # ============================================================
   # Jobs 6a-6g: per-platform testing (routed by discover)
@@ -264,7 +260,7 @@ jobs:
   #
   # Rules:
   #   lint, build, discover : must be 'success'
-  #   platform test jobs    : 'success' or 'skipped' → pass
+  #   selected platform     : must succeed, others may be skipped
   #                           'failure' or 'cancelled' → fail
   # Discover must succeed: its failure skips every platform job, and
   # skipped platform jobs must not paper over a dead router.
@@ -292,6 +288,7 @@ jobs:
     steps:
       - name: Check gate
         env:
+          PLATFORM: ${{ github.event_name == 'pull_request' && 'nvidia' || inputs.platform }}
           LINT_RESULT:      ${{ needs.lint.result }}
           ILUVATAR_CPU_RESULT: ${{ needs.iluvatar-cpu-contracts.result }}
           BUILD_RESULT:     ${{ needs.build.result }}
@@ -319,8 +316,12 @@ jobs:
             fi
           }
 
-          check_optional() {
+          check_platform() {
             local name="$1" result="$2"
+            if [ "$name" = "test-$PLATFORM" ]; then
+              check_required "$name" "$result"
+              return
+            fi
             case "$result" in
               success|skipped) ;;
               *)
@@ -331,20 +332,22 @@ jobs:
           }
 
           check_required "lint"     "$LINT_RESULT"
-          check_required "iluvatar-cpu-contracts" "$ILUVATAR_CPU_RESULT"
+          if [ "$PLATFORM" = "iluvatar" ]; then
+            check_required "iluvatar-cpu-contracts" "$ILUVATAR_CPU_RESULT"
+          fi
           check_required "build"    "$BUILD_RESULT"
           check_required "discover" "$DISCOVER_RESULT"
 
-          check_optional "test-nvidia"   "$NVIDIA_RESULT"
-          check_optional "test-ascend"  "$ASCEND_RESULT"
-          check_optional "test-musa"    "$MUSA_RESULT"
-          check_optional "test-thead"   "$THEAD_RESULT"
-          check_optional "test-iluvatar" "$ILUVATAR_RESULT"
-          check_optional "test-hygon"   "$HYGON_RESULT"
-          check_optional "test-kunlunxin" "$KUNLUNXIN_RESULT"
-          check_optional "test-tsingmicro" "$TSINGMICRO_RESULT"
-          check_optional "test-enflame" "$ENFLAME_RESULT"
-          check_optional "test-metax"   "$METAX_RESULT"
+          check_platform "test-nvidia"  "$NVIDIA_RESULT"
+          check_platform "test-ascend"  "$ASCEND_RESULT"
+          check_platform "test-musa"    "$MUSA_RESULT"
+          check_platform "test-thead"   "$THEAD_RESULT"
+          check_platform "test-iluvatar" "$ILUVATAR_RESULT"
+          check_platform "test-hygon"   "$HYGON_RESULT"
+          check_platform "test-kunlunxin" "$KUNLUNXIN_RESULT"
+          check_platform "test-tsingmicro" "$TSINGMICRO_RESULT"
+          check_platform "test-enflame" "$ENFLAME_RESULT"
+          check_platform "test-metax"   "$METAX_RESULT"
 
           if [ $fail -ne 0 ]; then
             echo "ci-gate: FAILED"

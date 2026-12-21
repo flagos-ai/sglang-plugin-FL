@@ -321,6 +321,18 @@ def _iter_loaded_subclasses(cls):
         yield from _iter_loaded_subclasses(subclass)
 
 
+def _find_fused_bridge(op_cls, bridge_map, preserve_cuda_overrides):
+    for parent in op_cls.__mro__:
+        if parent in bridge_map:
+            return bridge_map[parent]
+        # A model-specific CUDA implementation (e.g. Ernie4_5_VLRotaryEmbedding)
+        # can have different math or an extended signature. Only inherit the
+        # registered bridge when the subclass also inherits that CUDA method.
+        if preserve_cuda_overrides and "forward_cuda" in parent.__dict__:
+            return None
+    return None
+
+
 def _register_base_fused_op_forwards(config: dict = None) -> bool:
     """Register bridges for SGLang's unified BaseFusedOp dispatcher.
 
@@ -353,14 +365,16 @@ def _register_base_fused_op_forwards(config: dict = None) -> bool:
         # Match the legacy hook's MRO lookup so an MRotaryEmbedding subclass,
         # for example, selects the more specific mrotary bridge instead of the
         # RotaryEmbedding bridge discovered first.
-        bridge_fn = next(
-            bridge_map[parent] for parent in op_cls.__mro__ if parent in bridge_map
+        bridge_fn = _find_fused_bridge(
+            op_cls, bridge_map, getattr(current_platform, "vendor_name", None) == "nvidia"
         )
+        if bridge_fn is None:
+            continue
         BaseFusedOp.register_oot_forward(op_cls, bridge_fn, platform_key)
         registered.add(op_cls)
 
     if dispatch_log_path:
-        with open(dispatch_log_path, "a") as log_file:
+        with open(dispatch_log_path, "a", encoding="utf-8") as log_file:
             names = ",".join(sorted(cls.__name__ for cls in registered))
             log_file.write(f"[OOT-REGISTER] platform={platform_key} ops={names}\n")
 
@@ -382,29 +396,40 @@ def _make_base_fused_resolve_hook(config: dict = None):
     """
     dispatch_log_path, whitelist, blacklist = _get_oot_filters(config)
     bridge_map = _get_bridge_map()
+    from sglang.srt.platforms import current_platform
+
+    preserve_cuda_overrides = getattr(current_platform, "vendor_name", None) == "nvidia"
     logged_classes = set()
 
     def _resolve(original_fn, self):
         op_cls = type(self)
         if _oot_enabled_for(op_cls.__name__, whitelist, blacklist):
-            bridge_fn = next(
-                (
-                    bridge_map[parent]
-                    for parent in op_cls.__mro__
-                    if parent in bridge_map
-                ),
-                None,
-            )
+            bridge_fn = _find_fused_bridge(op_cls, bridge_map, preserve_cuda_overrides)
             if bridge_fn is not None:
                 if dispatch_log_path and op_cls not in logged_classes:
-                    with open(dispatch_log_path, "a") as log_file:
+                    with open(dispatch_log_path, "a", encoding="utf-8") as log_file:
                         log_file.write(
                             f"[OOT-RESOLVE] op={op_cls.__name__} "
                             f"bridge={bridge_fn.__name__}\n"
                         )
                     logged_classes.add(op_cls)
+                # SGLang 1.0 caches a method defined on the op itself so
+                # Dynamo can look it up again by name when guarding a graph.
+                if hasattr(self, "_forward_oot"):
+                    self._resolved_oot_forward = bridge_fn
+                    return self._forward_oot
                 return bridge_fn.__get__(self, op_cls)
-        return original_fn(self)
+        method = original_fn(self)
+        # The 1.0 OOT path bypasses backend priority. Mamba prefill only
+        # provides Triton, and its forward_native is a raising stub.
+        if (
+            preserve_cuda_overrides
+            and getattr(op_cls, "op", None) == "mamba.causal_conv1d_fn"
+            and method == self.forward_native
+            and callable(getattr(self, "forward_triton", None))
+        ):
+            return self.forward_triton
+        return method
 
     return _resolve
 
@@ -427,7 +452,9 @@ def _make_dispatch_hook(config: dict = None):
     """
     dispatch_log_path, whitelist, blacklist = _get_oot_filters(config)
 
-    _log_file = open(dispatch_log_path, "a") if dispatch_log_path else None
+    _log_file = (
+        open(dispatch_log_path, "a", encoding="utf-8") if dispatch_log_path else None
+    )
 
     # Map SGLang op classes to their bridge functions (via MRO inheritance)
     _BRIDGE_MAP = _get_bridge_map()
@@ -542,6 +569,13 @@ def _setup_flaggems(config: dict = None):
     else:
         flag_gems.enable(**fg_kwargs)
         logger.info("FlagGems enable: ALL ATen ops replaced with Triton kernels")
+
+    # Spawned engines suppress INFO logs. Record successful registration
+    # separately from individual operator selection in the dispatch trace.
+    if os.environ.get("SGLANG_FL_DISPATCH_LOG"):
+        from sglang_fl.dispatch.logger_manager import log_exec
+
+        log_exec("aten_registration", "flaggems")
 
     # Filter gems_aten log to only record Layer 1 (ATen dispatch) calls.
     # Exclude Layer 2 flagos calls (flag_gems.fused.*, flag_gems.modules.*)
@@ -888,20 +922,27 @@ def _setup_communicator_hooks():
             )
         return original_fn(self, src=src, all_gather_group=all_gather_group)
 
-    # ── SGLang 0.5.18 PP graceful-shutdown compatibility ──
+    # ── PP graceful-shutdown compatibility ──
 
     def _pp_get_next_batch_hook(original_fn, self, *args, **kwargs):
-        """Let a propagated ShutdownReq terminate the v0.5.18 PP loop.
+        """Let a propagated ShutdownReq terminate the PP loop.
 
         The regular scheduler loop checks ``gracefully_exit`` itself, but the
-        v0.5.18 pipeline loop does not.  This hook runs after PP stage 0 has
+        pipeline loop does not. This hook runs after PP stage 0 has
         forwarded the request to the next stage.  Complete that asynchronous
         CPU send before unwinding with ``SystemExit``; the scheduler launcher
         intentionally catches ``Exception`` rather than ``BaseException``, so
         the child exits cleanly instead of reporting a scheduler crash.
         """
-        pp_size = getattr(getattr(self, "ps", None), "pp_size", 1)
-        if getattr(self, "gracefully_exit", False) and pp_size > 1:
+        if not getattr(self, "gracefully_exit", False):
+            return original_fn(self, *args, **kwargs)
+        # 1.0 stores the group directly on Scheduler. 0.5 exposes its size
+        # through the parallel state object instead.
+        pp_group = getattr(self, "pp_group", None)
+        pp_size = getattr(pp_group, "world_size", None)
+        if pp_size is None:
+            pp_size = getattr(getattr(self, "ps", None), "pp_size", 1)
+        if pp_size > 1:
             send_req_work = getattr(self, "send_req_work", None)
             if send_req_work:
                 self._pp_commit_comm_work(send_req_work)

@@ -5,7 +5,9 @@
 !docker/
 !docker/cuda/
 !docker/cuda/containerfile
+!docker/cuda/build-flagcx.sh
+!docker/cuda/flagcx_smoke.py
 !.github/
 !.github/scripts/
-!.github/scripts/cuda/
-!.github/scripts/cuda/verify_environment.py
+!.github/scripts/nvidia/
+!.github/scripts/nvidia/verify_environment.py

@@ -94,6 +94,28 @@ def test_flagos_whitelist_calls_only_enable(
     ]
 
 
+def test_registration_trace_requires_success(
+    monkeypatch, tmp_path, sglang_fl_module, fake_flag_gems
+):
+    from sglang_fl.dispatch import logger_manager
+
+    trace = tmp_path / "dispatch.log"
+    monkeypatch.setenv("SGLANG_FL_DISPATCH_LOG", str(trace))
+    monkeypatch.setattr(logger_manager, "_exec_logged", set())
+
+    def fail(**kwargs):
+        raise RuntimeError("registration failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake_flag_gems, "enable", fail)
+        with pytest.raises(RuntimeError, match="registration failed"):
+            sglang_fl_module._setup_flaggems({})
+        assert not trace.exists()
+
+    sglang_fl_module._setup_flaggems({})
+    assert "[EXEC] aten_registration \u2192 flaggems" in trace.read_text(encoding="utf-8")
+
+
 def test_flagos_blacklist_calls_enable_with_unused(
     monkeypatch,
     sglang_fl_module,
@@ -317,7 +339,12 @@ def test_nvidia_config_has_only_required_flaggems_safety_fallbacks() -> None:
         "index_put_",
         "_index_put_impl_",
         "count_nonzero",
+        "index_fill_",
+        "index_backward",
+        "pow_scalar",
+        "reciprocal",
         "mm",
+        "linear",
     ]
 
 
@@ -327,7 +354,7 @@ def test_nvidia_config_keeps_sensitive_fused_ops_native() -> None:
     config = load_platform_config("nvidia")
 
     assert config is not None
-    assert config.get("oot_blacklist") == ["TopK"]
+    assert config.get("oot_blacklist") == ["TopK", "RotaryEmbedding", "RMSNorm"]
 
 
 def test_env_blacklist_overrides_yaml_flagos_blacklist(

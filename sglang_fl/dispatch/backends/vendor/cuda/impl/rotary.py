@@ -45,14 +45,17 @@ def rotary_embedding_cuda(
     Returns:
         Tuple of (embedded_query, embedded_key)
     """
-    from sgl_kernel import rotary_embedding as sgl_rotary_embedding
+    from sglang.kernels.ops.attention.rope import apply_rope_with_cos_sin_cache_inplace
 
-    sgl_rotary_embedding(
-        position_ids,
-        query,
-        key,
-        cos,
-        sin,
-        rotary_interleaved,
+    if not inplace:
+        query, key = query.clone(), key.clone()
+    # The bridge passes slices of this layer's cache and the rotary portion
+    # of each head. Reuse its original fp32 cache, as forward_cuda does.
+    apply_rope_with_cos_sin_cache_inplace(
+        q=query,
+        k=key,
+        positions=position_ids,
+        cos_sin_cache=obj.cos_sin_cache,
+        is_neox=not rotary_interleaved,
     )
     return query, key

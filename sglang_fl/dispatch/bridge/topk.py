@@ -36,8 +36,21 @@ def topk_bridge(
     *,
     num_token_non_padded: Optional[torch.Tensor] = None,
     expert_location_dispatch_info=None,
+    dynamic_expert_bias: Optional[torch.Tensor] = None,
+    router_logits_partials: Optional[torch.Tensor] = None,
 ):
     """SGLang TopK forward → dispatch call_op("topk", ...)."""
+    if dynamic_expert_bias is not None or router_logits_partials is not None:
+        # These v1.0 routing modes require upstream's output-format choice
+        # and reductions; never pass partial logits to a plain top-k kernel.
+        return self.forward_cuda(
+            hidden_states,
+            router_logits,
+            num_token_non_padded=num_token_non_padded,
+            expert_location_dispatch_info=expert_location_dispatch_info,
+            dynamic_expert_bias=dynamic_expert_bias,
+            router_logits_partials=router_logits_partials,
+        )
     return call_op(
         "topk",
         self,

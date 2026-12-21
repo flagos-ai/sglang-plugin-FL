@@ -52,6 +52,10 @@ SGLang 的推理引擎依赖 NVIDIA 专有组件：flashinfer 用于 attention�
 
 ## 环境依赖
 
+**NVIDIA 1.0 开发分支**使用基于 `lmsysorg/sglang:v1.0.0` 的 [CUDA CI 镜像](docker/cuda/containerfile)，保留 Torch 2.14.1+cu130，用 FlagTree 0.8.0 提供 Triton 3.8.0。模块版本与 Torch 要求一致。由于未安装独立的 `triton` 包，`pip check` 仍报告 Torch、xgrammar 和 humming-kernels 缺少依赖。下方安装说明和实测结果对应 0.5.18 基线。
+
+在 A100 的 CI 容器里运行 `bash .github/scripts/nvidia/setup.sh`，检查依赖版本、GPU 执行和 [FlagCX 通信](sglang_fl/disaggregation/README.md)。再运行 `python tests/run.py --platform nvidia --device a100 --stage nightly --scope all` 和 `python .github/scripts/nvidia/acceptance.py examples`，并在同一提交上分别运行两个双机示例。
+
 | 组件 | 版本 |
 |------|------|
 | SGLang | 0.5.18 |
@@ -64,7 +68,7 @@ SGLang 的推理引擎依赖 NVIDIA 专有组件：flashinfer 用于 attention�
 | Python | 3.12 |
 | CUDA runtime | 13.0 |
 
-上表是当前 **NVIDIA CUDA** 目标环境。MUSA CI 使用 SGLang v0.5.18 和厂商
+上表记录此前的 **NVIDIA CUDA** 环境。MUSA CI 使用 SGLang v0.5.18 和厂商
 Torch 2.9.0，构建方式见 [MUSA empty 容器配置](docker/mthreads/empty-0.5.18.containerfile)。
 Ascend 目标也已升级到 CANN 8.5 / torch_npu 2.8 empty runtime 上的 SGLang
 v0.5.18。
@@ -112,7 +116,7 @@ FlagGems 路径合计 30 项 GPU 算子测试通过，包含 packed decode graph
 
 ## 快速开始
 
-### 方式 A：标准安装（NVIDIA CUDA）
+### 方式 A：标准安装（NVIDIA CUDA，0.5.18 历史基线）
 
 1. 按上表准备 SGLang v0.5.18 NVIDIA 环境，可从官方
    `lmsysorg/sglang:v0.5.18-runtime` 镜像开始配置；NVIDIA 通信继续使用 NCCL。
@@ -327,7 +331,7 @@ op_backends:
   rms_norm: [vendor, flagos, reference]
 ```
 
-预期 dispatch 日志：`RMSNorm → vendor(vendor.nvidia)`，`SiluAndMul → flagos(flagos)`。
+预期 dispatch 日志：`rms_norm → vendor.cuda`，`silu_and_mul → default.flagos`。
 
 **3. 所有算子使用纯 PyTorch 参考实现**（精度调试场景）：
 
