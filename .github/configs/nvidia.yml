@@ -3,8 +3,8 @@
 
 platform: nvidia
 
-# CI target published as sglang1.0.0-cu130-torch2.14.1-flagtree0.8.0-triton3.8-ci-05739bf
-ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl@sha256:d221bd79eec4c4c8a9d324eb36f5da415bc38d00db6cf3b883dd20e3560d00ae
+# Keep the SGLang version visible in job logs and pin the verified manifest.
+ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl:sglang1.0.0-cu130-torch2.14.1-flagtree0.8.0-triton3.8-ci-05739bf@sha256:d221bd79eec4c4c8a9d324eb36f5da415bc38d00db6cf3b883dd20e3560d00ae
 
 # Runner labels for this hardware
 runner_labels:
