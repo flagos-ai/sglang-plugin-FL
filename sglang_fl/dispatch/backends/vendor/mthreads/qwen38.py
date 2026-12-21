@@ -11,13 +11,29 @@ import torch
 from sglang_fl.dispatch import resolve_op
 
 _active = ContextVar("qwen38_musa_forward", default=False)
+_current_forward_batch = ContextVar("qwen38_musa_forward_batch", default=None)
+
+
+def _extract_forward_batch(args, kwargs):
+    fb = kwargs.get("forward_batch")
+    if fb is not None:
+        return fb
+    for arg in args:
+        if hasattr(arg, "global_num_tokens_cpu") and hasattr(arg, "forward_mode"):
+            return arg
+    return None
 
 
 def _forward(original, model, *args, **kwargs):
-    token = _active.set(getattr(model, "_fl_qwen38", False))
+    is_qwen38 = getattr(model, "_fl_qwen38", False)
+    token = _active.set(is_qwen38)
+    fb_token = _current_forward_batch.set(
+        _extract_forward_batch(args, kwargs) if is_qwen38 else None
+    )
     try:
         return original(model, *args, **kwargs)
     finally:
+        _current_forward_batch.reset(fb_token)
         _active.reset(token)
 
 
@@ -117,6 +133,53 @@ def _gdn_chunk_h_eligible(kwargs):
     )
 
 
+def _gdn_kkt_launcher(original, fallback_config):
+    """Route eligible Qwen3.8 GDN KKT solves to FlagOS GQA-reused Neumann."""
+    pinned_fallback = _kernel_launcher(original, fallback_config, _gdn_kkt_eligible)
+
+    class KktSolveLauncher:
+        @classmethod
+        def __class_getitem__(cls, grid):
+            def launch(*args, **kwargs):
+                if (
+                    _active.get()
+                    and not args
+                    and _gdn_kkt_eligible(kwargs)
+                    and kwargs.get("cu_seqlens") is not None
+                    and kwargs.get("chunk_indices") is not None
+                ):
+                    k = kwargs["k"]
+                    g = kwargs["g"]
+                    beta = kwargs["beta"]
+                    a_out = kwargs["A"]
+                    if (
+                        k.device.type == "musa"
+                        and k.is_contiguous()
+                        and g.is_contiguous()
+                        and beta.is_contiguous()
+                        and a_out.is_contiguous()
+                    ):
+                        op = resolve_op("qwen4_gdn_kkt_solve")
+                        return op(
+                            k,
+                            g,
+                            beta,
+                            a_out,
+                            kwargs["cu_seqlens"],
+                            kwargs["chunk_indices"],
+                            int(kwargs["T"]),
+                            int(kwargs["H"]),
+                            int(kwargs["Hg"]),
+                            int(kwargs["K"]),
+                            BT=int(kwargs["BT"]),
+                        )
+                return pinned_fallback[grid](*args, **kwargs)
+
+            return launch
+
+    return KktSolveLauncher
+
+
 def _gdn_pinned_kernel_hooks():
     """Keep S5000 GDN launch choices independent of autotuner warmup size."""
     import triton
@@ -135,10 +198,9 @@ def _gdn_pinned_kernel_hooks():
     return [
         (
             kkt_target,
-            _kernel_launcher(
+            _gdn_kkt_launcher(
                 kkt,
                 triton.Config({"BK": 32}, num_warps=1, num_stages=3),
-                _gdn_kkt_eligible,
             ),
         ),
         (
@@ -290,15 +352,274 @@ def _try_get_optimal_moe_config_musa(
     )
 
 
+_MATE_GROUPED_GEMM = None
+_MATE_GROUPED_GEMM_PROBED = False
+_MATE_RAGGED_MOE_GEMM = None
+_MATE_RAGGED_MOE_GEMM_PROBED = False
+_MATE_GDN_DECODE = None
+_MATE_GDN_DECODE_PROBED = False
+
+
+def _get_mate_grouped_gemm():
+    global _MATE_GROUPED_GEMM, _MATE_GROUPED_GEMM_PROBED
+    if not _MATE_GROUPED_GEMM_PROBED:
+        _MATE_GROUPED_GEMM_PROBED = True
+        try:
+            import mate
+
+            fn = getattr(
+                getattr(mate, "deep_gemm", None),
+                "m_grouped_bf16_gemm_nt_contiguous",
+                None,
+            )
+            if callable(fn):
+                _MATE_GROUPED_GEMM = fn
+        except Exception:
+            _MATE_GROUPED_GEMM = None
+    return _MATE_GROUPED_GEMM
+
+
+def _get_mate_ragged_moe_gemm():
+    global _MATE_RAGGED_MOE_GEMM, _MATE_RAGGED_MOE_GEMM_PROBED
+    if not _MATE_RAGGED_MOE_GEMM_PROBED:
+        _MATE_RAGGED_MOE_GEMM_PROBED = True
+        try:
+            import mate
+
+            fn = getattr(
+                getattr(mate, "gemm", None),
+                "ragged_m_moe_gemm_16bit",
+                None,
+            )
+            if callable(fn):
+                _MATE_RAGGED_MOE_GEMM = fn
+        except Exception:
+            _MATE_RAGGED_MOE_GEMM = None
+    return _MATE_RAGGED_MOE_GEMM
+
+
+def _get_mate_gdn_decode():
+    global _MATE_GDN_DECODE, _MATE_GDN_DECODE_PROBED
+    if not _MATE_GDN_DECODE_PROBED:
+        _MATE_GDN_DECODE_PROBED = True
+        try:
+            import mate
+
+            fn = getattr(mate, "gated_delta_rule_decode", None)
+            if callable(fn):
+                _MATE_GDN_DECODE = fn
+        except Exception:
+            _MATE_GDN_DECODE = None
+    return _MATE_GDN_DECODE
+
+
+def _gdn_target_verify_musa(
+    original,
+    self,
+    A_log,
+    dt_bias,
+    q,
+    k,
+    v,
+    a,
+    b,
+    *,
+    ssm_states,
+    cache_indices,
+    query_start_loc,
+    intermediate_states_buffer,
+    intermediate_state_indices,
+    cache_steps,
+    retrieve_parent_token,
+    **kwargs,
+):
+    mate_decode = _get_mate_gdn_decode()
+    if (
+        _active.get()
+        and mate_decode is not None
+        and retrieve_parent_token is None
+        and not kwargs.get("stable_rows", False)
+        and not kwargs.get("is_kda", False)
+        and not kwargs.get("cache_ring", False)
+        and kwargs.get("lower_bound") is None
+        and A_log is not None
+        and dt_bias is not None
+        and a is not None
+        and b is not None
+        and ssm_states is not None
+        and cache_indices is not None
+        and query_start_loc is not None
+        and intermediate_states_buffer is not None
+        and q.device.type == "musa"
+        and q.ndim == 4
+        and k.ndim == 4
+        and v.ndim == 4
+        and q.shape[0] == 1
+        and k.shape[0] == 1
+        and v.shape[0] == 1
+        and q.dtype is torch.bfloat16
+        and k.dtype is torch.bfloat16
+        and v.dtype is torch.bfloat16
+        and q.shape[3] == 128
+        and v.shape[3] == 128
+        and ssm_states.dtype is torch.float32
+        and ssm_states.is_contiguous()
+        and A_log.dtype is torch.float32
+        and dt_bias.dtype in (torch.float32, torch.bfloat16)
+        and cache_indices.dtype in (torch.int32, torch.int64)
+        and intermediate_states_buffer.dtype is torch.float32
+        and intermediate_states_buffer.is_contiguous()
+        and cache_steps is not None
+        and cache_steps > 1
+    ):
+        seq_len = q.shape[1]
+        batch_size = query_start_loc.shape[0] - 1
+        num_heads = q.shape[2]
+        num_v_heads = v.shape[2]
+        if (
+            batch_size > 0
+            and seq_len == batch_size * cache_steps
+            and cache_indices.ndim == 1
+            and cache_indices.shape[0] == batch_size
+            and ssm_states.ndim == 4
+            and ssm_states.shape[1:] == (num_v_heads, 128, 128)
+            and intermediate_states_buffer.ndim == 5
+            and intermediate_states_buffer.shape[0] >= batch_size
+            and intermediate_states_buffer.shape[1] >= cache_steps
+            and intermediate_states_buffer.shape[2:] == (num_v_heads, 128, 128)
+        ):
+            q4 = q.reshape(batch_size, cache_steps, num_heads, 128).contiguous()
+            k4 = k.reshape(batch_size, cache_steps, num_heads, 128).contiguous()
+            v4 = v.reshape(batch_size, cache_steps, num_v_heads, 128).contiguous()
+            a3 = a.reshape(batch_size, cache_steps, num_v_heads).contiguous()
+            b3 = b.reshape(batch_size, cache_steps, num_v_heads).contiguous()
+            out, _ = mate_decode(
+                q=q4,
+                k=k4,
+                v=v4,
+                state=ssm_states,
+                A_log=A_log,
+                a=a3,
+                dt_bias=dt_bias,
+                b=b3,
+                state_layout="VK",
+                state_indices=cache_indices,
+                scale=None,
+                output=None,
+                intermediate_states_buffer=intermediate_states_buffer,
+                disable_state_update=True,
+                use_qk_l2norm=True,
+            )
+            return out.view(1, seq_len, num_v_heads, 128)
+    return original(
+        self,
+        A_log,
+        dt_bias,
+        q,
+        k,
+        v,
+        a,
+        b,
+        ssm_states=ssm_states,
+        cache_indices=cache_indices,
+        query_start_loc=query_start_loc,
+        intermediate_states_buffer=intermediate_states_buffer,
+        intermediate_state_indices=intermediate_state_indices,
+        cache_steps=cache_steps,
+        retrieve_parent_token=retrieve_parent_token,
+        **kwargs,
+    )
+
+
+def _can_use_hybrid_prefill_moe(hidden_states, w1, w2, topk_weights, topk_ids, options):
+    if (
+        not isinstance(w1, torch.Tensor)
+        or not isinstance(w2, torch.Tensor)
+        or hidden_states.dtype is not torch.bfloat16
+        or w1.dtype is not torch.bfloat16
+        or w2.dtype is not torch.bfloat16
+        or hidden_states.ndim != 2
+        or hidden_states.shape[0] < 8192
+        or hidden_states.shape[1] != 2560
+        or hidden_states.stride(1) != 1
+        or tuple(w1.shape) != (512, 160, 2560)
+        or tuple(w2.shape) != (512, 2560, 80)
+        or topk_ids.ndim != 2
+        or topk_ids.shape[1] != 10
+        or not w2.is_contiguous()
+        or not hasattr(torch, "musa")
+        or not torch.musa.is_available()
+        or torch.musa.is_current_stream_capturing()
+    ):
+        return False
+    if options.get("activation", "silu") != "silu":
+        return False
+    if options.get("apply_router_weight_on_input", False):
+        return False
+    if options.get("routed_scaling_factor") not in (None, 1.0):
+        return False
+    if any(
+        options.get(key) is not None
+        for key in ("b1", "b2", "expert_map", "down_config")
+    ):
+        return False
+    if options.get("num_fused_shared_experts", 0) != 0:
+        return False
+    return (
+        _get_mate_ragged_moe_gemm() is not None or _get_mate_grouped_gemm() is not None
+    )
+
+
+def _run_hybrid_prefill_moe_chunk(
+    x_chunk, w1, w2, topk_w_chunk, topk_ids_chunk, out_chunk
+):
+    unperm_sum = resolve_op("qwen4_moe_unperm_sum")
+    ragged_gemm = _get_mate_ragged_moe_gemm()
+    if ragged_gemm is not None:
+        g1_packed = resolve_op("qwen4_moe_prefill_g1_silu_packed")
+        d1_act, inv_perm, expert_counts = g1_packed(
+            x_chunk, w1, topk_ids_chunk, block_m=64
+        )
+        d2_sorted = torch.empty(
+            (d1_act.shape[0], w2.shape[1]),
+            dtype=torch.bfloat16,
+            device=x_chunk.device,
+        )
+        ragged_gemm(d1_act, w2, expert_counts, d2_sorted, gemm_mode="per_expert")
+        del d1_act, expert_counts
+        unperm_sum(d2_sorted, inv_perm, topk_w_chunk, out=out_chunk)
+        del d2_sorted, inv_perm
+        return
+
+    from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe import (
+        moe_align_block_size,
+    )
+
+    mate_gemm = _get_mate_grouped_gemm()
+    g1_silu = resolve_op("qwen4_moe_prefill_g1_silu")
+    sorted_ids, expert_ids, ntp = moe_align_block_size(topk_ids_chunk, 128, 512)
+    d1_act, inv_perm, m_indices = g1_silu(
+        x_chunk, w1, sorted_ids, expert_ids, ntp, topk_ids_chunk.shape[1], align_m=128
+    )
+    del sorted_ids, expert_ids, ntp
+    d2_sorted = torch.empty(
+        (d1_act.shape[0], w2.shape[1]), dtype=torch.bfloat16, device=x_chunk.device
+    )
+    mate_gemm(d1_act, w2, d2_sorted, m_indices, alignment_m=128)
+    del d1_act, m_indices
+    unperm_sum(d2_sorted, inv_perm, topk_w_chunk, out=out_chunk)
+    del d2_sorted, inv_perm
+
+
 def _fused_experts_impl_chunked_musa(
     original, hidden_states, w1, w2, topk_weights, topk_ids, *args, **kwargs
 ):
-    limit = 65536
+    limit = 32768
     rows = hidden_states.shape[0]
     inputs = (hidden_states, w1, w2, topk_weights, topk_ids)
     if (
         not _active.get()
-        or rows <= limit
+        or rows < 8192
         or hidden_states.device.type != "musa"
         or hidden_states.dtype not in (torch.bfloat16, torch.float16)
         or topk_weights.shape[0] != rows
@@ -335,21 +656,36 @@ def _fused_experts_impl_chunked_musa(
         )
     ):
         return original(*inputs, *args, **kwargs)
+    use_hybrid = _can_use_hybrid_prefill_moe(
+        hidden_states, w1, w2, topk_weights, topk_ids, options
+    )
+    if not use_hybrid and rows <= limit:
+        return original(*inputs, *args, **kwargs)
     inplace = options.get("inplace", False)
     output = hidden_states if inplace else torch.empty_like(hidden_states)
     for start in range(0, rows, limit):
         part = slice(start, start + limit)
-        chunk = original(
-            hidden_states[part],
-            w1,
-            w2,
-            topk_weights[part],
-            topk_ids[part],
-            *args,
-            **kwargs,
-        )
-        if not inplace:
-            output[part].copy_(chunk)
+        if use_hybrid:
+            _run_hybrid_prefill_moe_chunk(
+                hidden_states[part],
+                w1,
+                w2,
+                topk_weights[part],
+                topk_ids[part],
+                output[part],
+            )
+        else:
+            chunk = original(
+                hidden_states[part],
+                w1,
+                w2,
+                topk_weights[part],
+                topk_ids[part],
+                *args,
+                **kwargs,
+            )
+            if not inplace:
+                output[part].copy_(chunk)
     return output
 
 
@@ -365,6 +701,11 @@ def hooks():
         (
             "sglang.srt.layers.attention.linear.gdn_backend.GDNAttnBackend.forward_extend",
             _extend_gdn,
+            HookType.AROUND,
+        ),
+        (
+            "sglang.srt.layers.attention.linear.kernels.gdn_triton.TritonGDNKernel.target_verify",
+            _gdn_target_verify_musa,
             HookType.AROUND,
         ),
         *((name + ".forward", _forward, HookType.AROUND) for name in models),
