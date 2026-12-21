@@ -90,8 +90,8 @@ def should_defer_wave_prefill(scheduler, running):
     max_wave_steps = int(
         os.getenv("SGLANG_DP_WAVE_COALESCE_STEPS", str(MAX_WAVE_DEFER_STEPS))
     )
-    if not 0 <= max_wave_steps <= 64:
-        raise ValueError("SGLANG_DP_WAVE_COALESCE_STEPS must be in [0, 64]")
+    if not 0 <= max_wave_steps <= 128:
+        raise ValueError("SGLANG_DP_WAVE_COALESCE_STEPS must be in [0, 128]")
 
     dp_rank = int(getattr(get_parallel(), "attn_dp_rank", 0))
     running_bs, has_chunked, adm_reqs, adm_toks = _admissible_prefill_work(
@@ -139,7 +139,9 @@ def should_defer_wave_prefill(scheduler, running):
         scheduler._fl_wave_defer_steps = 0
         return False
 
-    if total_adm_toks >= 32768 or total_adm_reqs >= 16:
+    adm_tok_thresh = 65536 if max_wave_steps > 0 else 32768
+    adm_req_thresh = 16
+    if total_adm_toks >= adm_tok_thresh or total_adm_reqs >= adm_req_thresh:
         scheduler._prefill_decode_interval_remaining = 0
         scheduler._fl_wave_defer_steps = 0
         return False
@@ -160,7 +162,7 @@ def should_defer_wave_prefill(scheduler, running):
     if (
         max_wave_steps > 0
         and total_running >= 48
-        and total_adm_reqs < 12
+        and total_adm_reqs < 16
         and not any_wave_expired
     ):
         scheduler._fl_wave_defer_steps = wave_steps + 1

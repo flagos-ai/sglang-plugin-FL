@@ -43,8 +43,11 @@ flagos_blacklist:
   # Exclude high-frequency tensor-movement, indexing, arange, zero-fill,
   # elementwise mul, and convolution ops whose FlagGems Triton wrappers add
   # significant dispatch or im2col overhead compared to native torch_musa /
-  # muDNN kernels on MTT S5000.
+  # muDNN kernels on MTT S5000.  _foreach_copy_ additionally builds a pageable
+  # host pointer table and calls .to(device), which synchronously blocks the
+  # scheduler host thread on the active MUSA Graph stream during decode/MTP.
   - copy_
+  - _foreach_copy_
   - cat
   - index
   - index_put
