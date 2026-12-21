@@ -110,9 +110,17 @@ a100:
       exclude: []
 
     unit:
-      # Include patterns: "*" for all, or list specific paths.
-      include: "*"
-      # Exclude patterns: empty list or list paths to exclude.
+      # These vendor patches target SGLang 0.5.18 APIs missing from the
+      # NVIDIA 1.0 image. Keep the CUDA and shared checks in the same files.
+      include:
+        - >-
+          not ((test_kunlunxin_small_patches and
+          (test_attention_backend_choice_is_appended or test_clamp_position_is_rebound_to_the_torch_fallback))
+          or (test_enflame_sglang_compat and test_gdn_mtp_verify_matches_upstream_signature)
+          or (test_metax_empty_mode and (test_sglang_imports_in_metax_sources_resolve
+          or (test_sglang_targets_exist and eagle_utils)))
+          or (test_tsingmicro_speculative_tree and (test_upstream_contract_matches
+          or test_apply_binds_triton_build_and_torch_verify or test_signature_mismatch_leaves_module_untouched)))
       exclude: []
 
     benchmark:

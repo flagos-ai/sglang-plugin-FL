@@ -22,7 +22,19 @@
 name: CI
 
 on:
-  # Manual only during the dev/1.0.0 bring-up. Do not schedule PR CI.
+  # Opt in only the NVIDIA paths during the dev/1.0.0 bring-up.
+  pull_request:
+    branches: [dev/1.0.0]
+    paths:
+      - ".github/configs/nvidia.yml"
+      - ".github/scripts/nvidia/**"
+      - "docker/cuda/**"
+      - "sglang_fl/dispatch/backends/vendor/cuda/**"
+      - "sglang_fl/dispatch/backends/vendor/nvidia/**"
+      - "sglang_fl/dispatch/config/nvidia.yaml"
+      - "tests/platforms/nvidia.yaml"
+      - "examples/qwen3_6_*.py"
+      - "!examples/qwen3_6_35b_a3b_mtp_inference.py"
   workflow_dispatch:
 
 concurrency:
@@ -135,7 +147,10 @@ jobs:
       - name: Detect available platforms
         id: detect
         run: |
-          if [ -n "${{ steps.changed.outputs.file }}" ]; then
+          # Shared changes in a 1.0 NVIDIA PR must not schedule other GPU backends.
+          if [ "$GITHUB_BASE_REF" = "dev/1.0.0" ]; then
+            echo 'platforms=["nvidia"]' >> "$GITHUB_OUTPUT"
+          elif [ -n "${{ steps.changed.outputs.file }}" ]; then
             python3 .github/scripts/detect_platforms.py \
               --changed-files "${{ steps.changed.outputs.file }}"
           else
@@ -335,7 +350,11 @@ jobs:
           check_required "build"    "$BUILD_RESULT"
           check_required "discover" "$DISCOVER_RESULT"
 
-          check_optional "test-nvidia"   "$NVIDIA_RESULT"
+          if [ "$GITHUB_BASE_REF" = "dev/1.0.0" ]; then
+            check_required "test-nvidia" "$NVIDIA_RESULT"
+          else
+            check_optional "test-nvidia" "$NVIDIA_RESULT"
+          fi
           check_optional "test-ascend"  "$ASCEND_RESULT"
           check_optional "test-musa"    "$MUSA_RESULT"
           check_optional "test-thead"   "$THEAD_RESULT"

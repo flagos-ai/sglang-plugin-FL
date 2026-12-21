@@ -3,9 +3,8 @@
 
 platform: nvidia
 
-# Set to the published digest of docker/cuda/containerfile's ci target only
-# after NVIDIA validation. No 1.0.0 plugin image has been verified here.
-ci_image: ""
+# CI target published as sglang1.0.0-cu130-torch2.14.1-flagtree0.8.0-triton3.8-ci-05739bf
+ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl@sha256:d221bd79eec4c4c8a9d324eb36f5da415bc38d00db6cf3b883dd20e3560d00ae
 
 # Runner labels for this hardware
 runner_labels:
