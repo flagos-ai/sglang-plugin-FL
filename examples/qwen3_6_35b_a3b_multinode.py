@@ -795,6 +795,12 @@ if __name__ == "__main__":
 
     _check_images()
 
+    if _is_nvidia and args.pp > 1:
+        # SGLang 1.0 can misidentify repeated images during concurrent
+        # TP2/PP2 requests on A100, including with the plugin disabled.
+        # Keep the text cache and allow an explicit override for retesting.
+        os.environ.setdefault("SGLANG_VLM_CACHE_SIZE_MB", "0")
+
     # Ensure network interfaces are set
     os.environ.setdefault("GLOO_SOCKET_IFNAME", "eth0")
     os.environ.setdefault("NCCL_SOCKET_IFNAME", "eth0")

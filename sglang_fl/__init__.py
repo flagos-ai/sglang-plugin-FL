@@ -374,7 +374,7 @@ def _register_base_fused_op_forwards(config: dict = None) -> bool:
         registered.add(op_cls)
 
     if dispatch_log_path:
-        with open(dispatch_log_path, "a") as log_file:
+        with open(dispatch_log_path, "a", encoding="utf-8") as log_file:
             names = ",".join(sorted(cls.__name__ for cls in registered))
             log_file.write(f"[OOT-REGISTER] platform={platform_key} ops={names}\n")
 
@@ -407,7 +407,7 @@ def _make_base_fused_resolve_hook(config: dict = None):
             bridge_fn = _find_fused_bridge(op_cls, bridge_map, preserve_cuda_overrides)
             if bridge_fn is not None:
                 if dispatch_log_path and op_cls not in logged_classes:
-                    with open(dispatch_log_path, "a") as log_file:
+                    with open(dispatch_log_path, "a", encoding="utf-8") as log_file:
                         log_file.write(
                             f"[OOT-RESOLVE] op={op_cls.__name__} "
                             f"bridge={bridge_fn.__name__}\n"
@@ -452,7 +452,9 @@ def _make_dispatch_hook(config: dict = None):
     """
     dispatch_log_path, whitelist, blacklist = _get_oot_filters(config)
 
-    _log_file = open(dispatch_log_path, "a") if dispatch_log_path else None
+    _log_file = (
+        open(dispatch_log_path, "a", encoding="utf-8") if dispatch_log_path else None
+    )
 
     # Map SGLang op classes to their bridge functions (via MRO inheritance)
     _BRIDGE_MAP = _get_bridge_map()

@@ -52,7 +52,7 @@ SGLang 的推理引擎依赖 NVIDIA 专有组件：flashinfer 用于 attention�
 
 ## 环境依赖
 
-**NVIDIA 1.0 开发分支**使用基于 `lmsysorg/sglang:v1.0.0` 的 [CUDA CI 镜像](docker/cuda/containerfile)，保留 Torch 2.14.1+cu130，用 FlagTree 0.8.0 提供 Triton 3.6.0。该组合尚未满足 Torch 对独立 Triton 3.8 的依赖。下方安装说明和实测结果对应 0.5.18 基线。
+**NVIDIA 1.0 开发分支**使用基于 `lmsysorg/sglang:v1.0.0` 的 [CUDA CI 镜像](docker/cuda/containerfile)，保留 Torch 2.14.1+cu130，用 FlagTree 0.8.0 提供 Triton 3.8.0。模块版本与 Torch 要求一致。由于未安装独立的 `triton` 包，`pip check` 仍报告 Torch、xgrammar 和 humming-kernels 缺少依赖。下方安装说明和实测结果对应 0.5.18 基线。
 
 在 A100 的 CI 容器里运行 `bash .github/scripts/nvidia/setup.sh`，检查依赖版本、GPU 执行和 [FlagCX 通信](sglang_fl/disaggregation/README.md)。再运行 `python tests/run.py --platform nvidia --device a100 --stage nightly --scope all` 和 `python .github/scripts/nvidia/acceptance.py examples`，并在同一提交上分别运行两个双机示例。
 

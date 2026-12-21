@@ -2,12 +2,12 @@ ARG SGLANG_BASE_IMAGE=lmsysorg/sglang:v1.0.0@sha256:02dea624d027bf1ecd8bbab4638b
 FROM ${SGLANG_BASE_IMAGE} AS runtime
 
 # Official NVIDIA release image: https://github.com/sgl-project/sglang/releases/tag/v1.0.0
-# Experimental compiler substitution: keep CUDA and PyTorch 2.14.1, but use
-# FlagTree main (Triton 3.6) instead of the required standalone Triton 3.8.
+# Keep Torch 2.14.1 and the Triton 3.8 API. FlagTree owns the triton module.
+# pip still reports unmet requirements for the standalone triton distribution.
 # Do not install FlagGems' nvidia-cuda133 extra: it pins an older torch.
 ARG PYPI_INDEX=https://resource.flagos.net/repository/pypi-proxy/simple
 ARG FLAGGEMS_REVISION=3d8fd1287ebed3259b9f752667cb6778c23993b5
-ARG FLAGTREE_REVISION=c6dac326cb4955ef4f5e5ed6065aa5cca2ea23c0
+ARG FLAGTREE_REVISION=488322f7505f0241cb47832f90b50ceecdad43f8
 
 # Install from Git so pip records the source commit in PEP 610 metadata.
 # Preserve the base image's frozen dependencies and use isolated build tools.

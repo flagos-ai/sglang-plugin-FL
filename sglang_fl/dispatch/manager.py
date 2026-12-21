@@ -355,7 +355,7 @@ class OpManager:
         log_path = os.environ.get("SGLANG_FL_DISPATCH_LOG", "").strip()
         if log_path:
             try:
-                with open(log_path, "a") as f:
+                with open(log_path, "a", encoding="utf-8") as f:
                     f.write(f"[OOT-DISPATCH] {op_name} → {impl_id}\n")
                     f.flush()
             except Exception:

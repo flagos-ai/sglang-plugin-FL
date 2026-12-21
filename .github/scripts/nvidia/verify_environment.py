@@ -15,7 +15,7 @@ from pathlib import Path
 from packaging.specifiers import SpecifierSet
 
 FLAGGEMS_REVISION = "3d8fd1287ebed3259b9f752667cb6778c23993b5"
-FLAGTREE_REVISION = "c6dac326cb4955ef4f5e5ed6065aa5cca2ea23c0"
+FLAGTREE_REVISION = "488322f7505f0241cb47832f90b50ceecdad43f8"
 FLAGCX_REVISION = "5420beeddea4b83802fa01dab5c0f861c54b2400"
 EXPECTED_RUNTIME_DISTRIBUTIONS = {
     "sglang": "==1.0.0",
@@ -104,11 +104,11 @@ def verify(
         for p in flagtree.files or []
         if p.as_posix() == "triton/__init__.py"
     }
-    if Path(triton.__file__).resolve() not in owned or triton.__version__ != "3.6.0":
-        raise RuntimeError("triton must be FlagTree's 3.6.0 module")
+    if Path(triton.__file__).resolve() not in owned or triton.__version__ != "3.8.0":
+        raise RuntimeError("triton must be FlagTree's 3.8.0 module")
     print(
-        "[cuda-env] EXPERIMENTAL: FlagTree provides Triton 3.6.0; PyTorch "
-        "2.14.1 requires triton~=3.8.0. This metadata constraint is NOT satisfied."
+        "[cuda-env] FlagTree provides the Triton 3.8.0 module. Packages requiring "
+        "the standalone triton distribution still report missing metadata."
     )
 
     print(f"[cuda-env] triton={triton.__version__} path={triton.__file__}")

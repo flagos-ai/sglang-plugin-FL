@@ -36,7 +36,7 @@ Chip vendors only need to implement a backend class + `register_ops.py`. The dis
 
 ## Environment
 
-**NVIDIA 1.0 development branch** uses the [CUDA CI image](docker/cuda/containerfile) based on `lmsysorg/sglang:v1.0.0`. It retains Torch 2.14.1+cu130 and replaces standalone Triton with FlagTree 0.8.0 (Triton 3.6.0). This leaves Torch's Triton 3.8 dependency unsatisfied. The installation instructions and results below describe the 0.5.18 baseline.
+**NVIDIA 1.0 development branch** uses the [CUDA CI image](docker/cuda/containerfile) based on `lmsysorg/sglang:v1.0.0`. It retains Torch 2.14.1+cu130 and replaces standalone Triton with FlagTree 0.8.0 (Triton 3.8.0). The module matches Torch’s Triton version. The separate `triton` package is absent, so `pip check` still reports missing dependencies for Torch, xgrammar and humming-kernels. The installation instructions and results below describe the 0.5.18 baseline.
 
 On A100, run `bash .github/scripts/nvidia/setup.sh` in the CI image to verify revisions, GPU execution and [FlagCX](sglang_fl/disaggregation/README.md). Run `python tests/run.py --platform nvidia --device a100 --stage nightly --scope all` and `python .github/scripts/nvidia/acceptance.py examples`. Check both two-node examples separately on the same commit.
 

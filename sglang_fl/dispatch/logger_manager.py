@@ -70,7 +70,7 @@ def log_exec(op_name: str, backend: str) -> None:
     log_path = os.environ.get("SGLANG_FL_DISPATCH_LOG", "").strip()
     if log_path:
         try:
-            with open(log_path, "a") as f:
+            with open(log_path, "a", encoding="utf-8") as f:
                 f.write(f"[EXEC] {op_name} → {backend}\n")
                 f.flush()
         except Exception:
