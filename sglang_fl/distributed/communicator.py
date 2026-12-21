@@ -168,6 +168,15 @@ class CommunicatorFL:
             return
         dist.all_gather_into_tensor(output, input_, group=self.device_group)
 
+    # ─── all_to_all ──────────────────────────────────────────────────────────
+
+    def all_to_all(self, output: torch.Tensor, input_: torch.Tensor) -> None:
+        """Equal-split all-to-all (in-place into output)."""
+        if self._flagcx_comm and not self._flagcx_comm.disabled:
+            self._flagcx_comm.all_to_all(output, input_)
+            return
+        dist.all_to_all_single(output, input_, group=self.device_group)
+
     # ─── all_gatherv ─────────────────────────────────────────────────────────
 
     def all_gatherv(

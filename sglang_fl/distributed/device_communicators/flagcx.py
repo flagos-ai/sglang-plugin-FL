@@ -292,6 +292,66 @@ class FlagCXCommunicator:
             flagcx_stream,
         )
 
+    def all_to_all(self, output: torch.Tensor, input_: torch.Tensor):
+        """Equal-split all-to-all using grouped FlagCX send/recv."""
+        if self.disabled:
+            return
+
+        if input_.device != self.device or output.device != self.device:
+            raise ValueError(
+                f"FlagCX communicator on {self.device}, got "
+                f"input={input_.device}, output={output.device}"
+            )
+        if (
+            input_.dtype != output.dtype
+            or input_.numel() != output.numel()
+            or not input_.is_contiguous()
+            or not output.is_contiguous()
+            or input_.ndim == 0
+            or input_.shape[0] % self.world_size != 0
+        ):
+            raise ValueError(
+                "FlagCX all_to_all requires contiguous same-dtype tensors "
+                "with equal numel and dim 0 divisible by world_size"
+            )
+        if input_.data_ptr() == output.data_ptr():
+            raise ValueError(
+                "FlagCX all_to_all requires distinct input and output buffers"
+            )
+
+        in_chunks = input_.view(self.world_size, -1)
+        out_chunks = output.view(self.world_size, -1)
+        chunk_numel = in_chunks.shape[1]
+        if chunk_numel == 0:
+            return
+
+        flagcx_dtype = self._dtype_enum.from_torch(input_.dtype)
+        flagcx_stream = self._get_stream()
+        self.flagcx.flagcxGroupStart(self.comm)
+        try:
+            for peer in range(self.world_size):
+                if peer == self.rank:
+                    continue
+                self.flagcx.flagcxSend(
+                    self._buffer_type(in_chunks[peer].data_ptr()),
+                    chunk_numel,
+                    flagcx_dtype,
+                    peer,
+                    self.comm,
+                    flagcx_stream,
+                )
+                self.flagcx.flagcxRecv(
+                    self._buffer_type(out_chunks[peer].data_ptr()),
+                    chunk_numel,
+                    flagcx_dtype,
+                    peer,
+                    self.comm,
+                    flagcx_stream,
+                )
+        finally:
+            self.flagcx.flagcxGroupEnd(self.comm)
+        out_chunks[self.rank].copy_(in_chunks[self.rank])
+
     def reduce_scatterv(
         self,
         output: torch.Tensor,
