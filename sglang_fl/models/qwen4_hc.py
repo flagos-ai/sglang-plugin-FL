@@ -68,11 +68,28 @@ def _mix(original, self, hyper_input, normalized_input=None):
         ).flatten(-2)
     injection = None
     if hasattr(self, "_fl_down_inject_weight"):
-        packed = F.linear(normed, self._fl_down_inject_weight)
-        down, injection = packed.split([self.config.hc_lowrank, self.hc_count], dim=-1)
+        rows = normed.numel() // normed.shape[-1]
+        if (
+            normed.device.type == "musa"
+            and 1 <= rows <= 64
+            and normed.shape[-1] >= 4096
+            and normed.shape[-1] % 128 == 0
+        ):
+            activated, injection = resolve_op("qwen4_hc_down_inject_silu")(
+                normed,
+                self._fl_down_inject_weight,
+                self.config.hc_lowrank,
+                self.hc_count,
+            )
+        else:
+            packed = F.linear(normed, self._fl_down_inject_weight)
+            down, injection = packed.split(
+                [self.config.hc_lowrank, self.hc_count], dim=-1
+            )
+            activated = resolve_op("qwen4_hc_scale_silu")(down, self.hc_count)
     else:
         down = F.linear(normed, weights[0])
-    activated = resolve_op("qwen4_hc_scale_silu")(down, self.hc_count)
+        activated = resolve_op("qwen4_hc_scale_silu")(down, self.hc_count)
     logits = F.linear(activated, weights[1])
     mixed = resolve_op("qwen4_hc_gate_reduce")(logits, normed, self.hc_count)
     return mixed.to(self.params_dtype), (hyper_input, normed, injection)

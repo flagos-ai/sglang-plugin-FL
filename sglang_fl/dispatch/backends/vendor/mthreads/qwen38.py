@@ -488,11 +488,21 @@ def _gdn_target_verify_musa(
             and intermediate_states_buffer.shape[1] >= cache_steps
             and intermediate_states_buffer.shape[2:] == (num_v_heads, 128, 128)
         ):
-            q4 = q.reshape(batch_size, cache_steps, num_heads, 128).contiguous()
-            k4 = k.reshape(batch_size, cache_steps, num_heads, 128).contiguous()
-            v4 = v.reshape(batch_size, cache_steps, num_v_heads, 128).contiguous()
-            a3 = a.reshape(batch_size, cache_steps, num_v_heads).contiguous()
-            b3 = b.reshape(batch_size, cache_steps, num_v_heads).contiguous()
+            q4 = q.reshape(batch_size, cache_steps, num_heads, 128)
+            k4 = k.reshape(batch_size, cache_steps, num_heads, 128)
+            v4 = v.reshape(batch_size, cache_steps, num_v_heads, 128)
+            a3 = a.reshape(batch_size, cache_steps, num_v_heads)
+            b3 = b.reshape(batch_size, cache_steps, num_v_heads)
+            if q4.stride(-1) != 1 or q4.stride(-2) != 128:
+                q4 = q4.contiguous()
+            if k4.stride(-1) != 1 or k4.stride(-2) != 128:
+                k4 = k4.contiguous()
+            if v4.stride(-1) != 1 or v4.stride(-2) != 128:
+                v4 = v4.contiguous()
+            if a3.stride(-1) != 1:
+                a3 = a3.contiguous()
+            if b3.stride(-1) != 1:
+                b3 = b3.contiguous()
             out, _ = mate_decode(
                 q=q4,
                 k=k4,
@@ -539,7 +549,7 @@ def _can_use_hybrid_prefill_moe(hidden_states, w1, w2, topk_weights, topk_ids, o
         or w1.dtype is not torch.bfloat16
         or w2.dtype is not torch.bfloat16
         or hidden_states.ndim != 2
-        or hidden_states.shape[0] < 8192
+        or hidden_states.shape[0] < 4096
         or hidden_states.shape[1] != 2560
         or hidden_states.stride(1) != 1
         or tuple(w1.shape) != (512, 160, 2560)
@@ -611,6 +621,60 @@ def _run_hybrid_prefill_moe_chunk(
     del d2_sorted, inv_perm
 
 
+def _can_use_fused_decode_moe(hidden_states, w1, w2, topk_weights, topk_ids, options):
+    if (
+        not isinstance(w1, torch.Tensor)
+        or not isinstance(w2, torch.Tensor)
+        or hidden_states.dtype is not torch.bfloat16
+        or w1.dtype is not torch.bfloat16
+        or w2.dtype is not torch.bfloat16
+        or hidden_states.ndim != 2
+        or hidden_states.shape[0] == 0
+        or hidden_states.shape[0] > 512
+        or hidden_states.shape[1] != 2560
+        or hidden_states.stride(1) != 1
+        or tuple(w1.shape) != (512, 160, 2560)
+        or tuple(w2.shape) != (512, 2560, 80)
+        or topk_ids.ndim != 2
+        or topk_ids.shape[1] != 10
+        or not hasattr(torch, "musa")
+        or not torch.musa.is_available()
+    ):
+        return False
+    if options.get("activation", "silu") != "silu":
+        return False
+    if options.get("apply_router_weight_on_input", False):
+        return False
+    if options.get("routed_scaling_factor") not in (None, 1.0):
+        return False
+    if any(
+        options.get(key) is not None
+        for key in ("b1", "b2", "expert_map", "down_config")
+    ):
+        return False
+    if options.get("num_fused_shared_experts", 0) != 0:
+        return False
+    return True
+
+
+def _run_fused_decode_moe(hidden_states, w1, w2, topk_weights, topk_ids, inplace):
+    from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe import (
+        moe_align_block_size,
+    )
+
+    g1_silu = resolve_op("qwen4_moe_decode_g1_silu")
+    g2 = resolve_op("qwen4_moe_decode_g2")
+    sum_reduce = resolve_op("moe_sum_reduce")
+    rows, hidden = hidden_states.shape
+    top_k = topk_ids.shape[1]
+    sorted_ids, expert_ids, ntp = moe_align_block_size(topk_ids, 16, 512)
+    c1_act = g1_silu(hidden_states, w1, sorted_ids, expert_ids, ntp, top_k)
+    c2_flat = g2(c1_act, w2, topk_weights, sorted_ids, expert_ids, ntp)
+    output = hidden_states if inplace else torch.empty_like(hidden_states)
+    sum_reduce(c2_flat.view(rows, top_k, hidden), 1.0, output=output)
+    return output
+
+
 def _fused_experts_impl_chunked_musa(
     original, hidden_states, w1, w2, topk_weights, topk_ids, *args, **kwargs
 ):
@@ -619,7 +683,8 @@ def _fused_experts_impl_chunked_musa(
     inputs = (hidden_states, w1, w2, topk_weights, topk_ids)
     if (
         not _active.get()
-        or rows < 8192
+        or (rows > 512 and rows < 8192)
+        or rows == 0
         or hidden_states.device.type != "musa"
         or hidden_states.dtype not in (torch.bfloat16, torch.float16)
         or topk_weights.shape[0] != rows
@@ -656,6 +721,19 @@ def _fused_experts_impl_chunked_musa(
         )
     ):
         return original(*inputs, *args, **kwargs)
+    if rows <= 512:
+        if _can_use_fused_decode_moe(
+            hidden_states, w1, w2, topk_weights, topk_ids, options
+        ):
+            return _run_fused_decode_moe(
+                hidden_states,
+                w1,
+                w2,
+                topk_weights,
+                topk_ids,
+                bool(options.get("inplace", False)),
+            )
+        return original(*inputs, *args, **kwargs)
     use_hybrid = _can_use_hybrid_prefill_moe(
         hidden_states, w1, w2, topk_weights, topk_ids, options
     )
@@ -687,6 +765,20 @@ def _fused_experts_impl_chunked_musa(
             if not inplace:
                 output[part].copy_(chunk)
     return output
+
+
+def _copy_result_to_cpu_musa(original, self, batch_result, batch):
+    if (
+        not getattr(self, "enable_async_d2h_copy", False)
+        and hasattr(torch, "musa")
+        and torch.musa.is_available()
+    ):
+        batch_result.copy_to_cpu(
+            return_logprob=batch.return_logprob,
+            return_hidden_states=batch.return_hidden_states,
+        )
+        return
+    return original(self, batch_result, batch)
 
 
 def hooks():
@@ -741,6 +833,11 @@ def hooks():
         (
             "sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe.fused_experts_impl",
             _fused_experts_impl_chunked_musa,
+            HookType.AROUND,
+        ),
+        (
+            "sglang.srt.managers.scheduler.Scheduler._copy_result_to_cpu",
+            _copy_result_to_cpu_musa,
             HookType.AROUND,
         ),
     ]
