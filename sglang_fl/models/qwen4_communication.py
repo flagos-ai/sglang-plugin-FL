@@ -114,16 +114,16 @@ def _sync_before_dp_extend(original, self, batch, *args, **kwargs):
 
 
 def _should_defer_prefill_dp_lockstep(original, self, running_batch):
-    from .qwen4_prefill import defer_long_prefill, should_defer_wave_prefill
+    from .qwen4_prefill import should_defer_prefill_lockstep
 
     if not getattr(self, "require_mlp_sync", False):
         return original(self, running_batch)
     # Enter before local interval / queue branches to preserve collective order.
-    if defer_long_prefill(self, running_batch):
+    if should_defer_prefill_lockstep(self, running_batch):
         return True
     if not self.prefill_decode_interval:
         return original(self, running_batch)
-    return should_defer_wave_prefill(self, running_batch)
+    return False
 
 
 def _dp_gather_musa(
@@ -199,14 +199,12 @@ def _dp_gather_musa(
                         )
                         return
                     if (
-                        min_n >= 4096
+                        min_n >= 2048
+                        and max_n >= 4096
+                        and max_n <= 32768
                         and (
                             (max_n - min_n) <= 512
-                            or (
-                                min_n >= 8192
-                                and max_n <= 32768
-                                and (max_n - min_n) <= 4096
-                            )
+                            or sum(global_num_tokens) >= 2 * max_n
                         )
                         and local_tokens.shape[0]
                         == global_num_tokens[parallel.attn_dp_rank]
@@ -307,10 +305,10 @@ def _flagcx_full_mesh_context(forward_batch, tensor, *, min_rows, row_div):
         return None
     min_n = min(global_num_tokens)
     max_n = max(global_num_tokens)
-    if min_n < min_rows:
+    if max_n < min_rows or min_n < 2048:
         return None
     if (max_n - min_n) > 64 and not (
-        min_n >= 8192 and max_n <= 32768 and (max_n - min_n) <= 4096
+        max_n <= 32768 and sum(global_num_tokens) >= 2 * max_n
     ):
         return None
     n_pad = ((max_n + row_div - 1) // row_div) * row_div

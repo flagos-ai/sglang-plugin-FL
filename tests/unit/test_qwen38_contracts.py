@@ -653,6 +653,9 @@ def test_flagos_qwen4_registers_prefill_moe_and_kkt_ops():
 
     for op_name in (
         "qwen4_gdn_kkt_solve",
+        "qwen4_hc_down_inject_silu",
+        "qwen4_moe_decode_g1_silu",
+        "qwen4_moe_decode_g2",
         "qwen4_moe_prefill_g1_silu",
         "qwen4_moe_prefill_g1_silu_packed",
         "qwen4_moe_unperm_sum",
@@ -843,3 +846,75 @@ def test_hybrid_prefill_moe_chunk_prefers_packed(monkeypatch):
     assert [c[0] for c in calls] == ["g1_packed", "ragged", "unperm"]
     assert calls[1][2] == "per_expert"
     assert float(out.min().item()) == 1.0
+
+
+def test_copy_result_to_cpu_musa_contract(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from sglang_fl.dispatch.backends.vendor.mthreads import qwen38 as vendor
+
+    calls = []
+    batch_result = SimpleNamespace(
+        copy_to_cpu=lambda return_logprob, return_hidden_states: calls.append(
+            ("direct", return_logprob, return_hidden_states)
+        )
+    )
+    batch = SimpleNamespace(return_logprob=True, return_hidden_states=False)
+    orig = MagicMock(side_effect=lambda *a, **kw: calls.append(("orig",)))
+
+    monkeypatch.setattr(
+        torch, "musa", SimpleNamespace(is_available=lambda: True), raising=False
+    )
+    sched_sync = SimpleNamespace(enable_async_d2h_copy=False)
+    vendor._copy_result_to_cpu_musa(orig, sched_sync, batch_result, batch)
+    assert calls == [("direct", True, False)]
+    assert orig.call_count == 0
+
+    sched_async = SimpleNamespace(enable_async_d2h_copy=True)
+    vendor._copy_result_to_cpu_musa(orig, sched_async, batch_result, batch)
+    assert calls[-1] == ("orig",)
+    assert orig.call_count == 1
+
+
+def test_should_defer_prefill_lockstep_single_exchange(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from sglang_fl.models import qwen4_prefill as coalesce
+
+    monkeypatch.setenv("SGLANG_DP_IDLE_PREFILL_WAIT_S", "0.5")
+    monkeypatch.setenv("SGLANG_DP_WAVE_COALESCE_STEPS", "32")
+    monkeypatch.setitem(
+        sys.modules,
+        "sglang.srt.runtime_context",
+        SimpleNamespace(get_parallel=lambda: SimpleNamespace(attn_dp_rank=0)),
+    )
+
+    exchanges = []
+
+    def fake_exchange(state):
+        exchanges.append(state)
+        return [
+            list(state),
+            [1, 0, 0, 1, 16, 0, 0, 0, 1, 0],
+        ]
+
+    monkeypatch.setattr(coalesce, "_exchange", fake_exchange)
+
+    running = SimpleNamespace(is_empty=lambda: False, batch_size=lambda: 16)
+    sched = SimpleNamespace(
+        require_mlp_sync=True,
+        prefill_delayer=None,
+        prefill_decode_interval=20,
+        chunked_prefill_size=131072,
+        waiting_queue=[],
+        last_batch=object(),
+        chunked_req=None,
+        max_running_requests=16,
+        _prefill_decode_interval_remaining=0,
+        _fl_wave_defer_steps=0,
+        prefill_decode_interval_min_bs=6,
+    )
+    assert coalesce.should_defer_prefill_lockstep(sched, running) is True
+    assert len(exchanges) == 1
