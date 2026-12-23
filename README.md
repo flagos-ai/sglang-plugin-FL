@@ -191,7 +191,7 @@ not provide this MUSA JIT interface.
 The `qwen38-musa` extra pins
 [FlagGems-sglang `ee4c266d4f`](https://github.com/zhaiyansen/FlagGems-sglang/commit/ee4c266d4f30bb31c9108cb58a92bc970d392457)
 for HC, QSA, PLE and decode metadata, and
-[FlagCX `d63c07b9bb`](https://github.com/zhaiyansen/FlagCX/commit/d63c07b9bbe738d07a46d7770235033c20f6ae13)
+[FlagCX `ab899a2461`](https://github.com/zhaiyansen/FlagCX/commit/ab899a2461423cf27fb9963b78f8f0d8f8d957b8)
 for the collective library and source-built MUSA custom AllReduce.
 Build with the active vendor PyTorch environment and `setuptools_scm>=8`.
 Use the packaged FlagCX API and shared library for both communication paths.

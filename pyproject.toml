@@ -29,7 +29,7 @@ dependencies = [
 [project.optional-dependencies]
 qwen38-musa = [
     "flaggems_sglang @ git+https://github.com/zhaiyansen/FlagGems-sglang.git@ee4c266d4f30bb31c9108cb58a92bc970d392457",
-    "flagcx[musa-communication] @ git+https://github.com/zhaiyansen/FlagCX.git@d63c07b9bbe738d07a46d7770235033c20f6ae13",
+    "flagcx[musa-communication] @ git+https://github.com/zhaiyansen/FlagCX.git@ab899a2461423cf27fb9963b78f8f0d8f8d957b8",
 ]
 
 [project.entry-points."sglang.srt.platforms"]
