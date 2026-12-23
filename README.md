@@ -188,14 +188,17 @@ The custom communication path also requires the vendor
 Preserve the vendor TVM-FFI build supplied with MATE; the generic PyPI build does
 not provide this MUSA JIT interface.
 
-The `qwen38-musa` extra pins the public FlagGems-sglang commit used by this
-integration, including its HC, QSA, PLE, decode metadata and source-built MUSA
-communication APIs. The pinned operator commit is
-[`73bd13f8f78245547b78c035c6036de9e1091702`](https://github.com/zhaiyansen/FlagGems-sglang/commit/73bd13f8f78245547b78c035c6036de9e1091702):
+The `qwen38-musa` extra pins
+[FlagGems-sglang `ee4c266d4f`](https://github.com/zhaiyansen/FlagGems-sglang/commit/ee4c266d4f30bb31c9108cb58a92bc970d392457)
+for HC, QSA, PLE and decode metadata, and
+[FlagCX `d63c07b9bb`](https://github.com/zhaiyansen/FlagCX/commit/d63c07b9bbe738d07a46d7770235033c20f6ae13)
+for the collective library and source-built MUSA custom AllReduce.
+Build with the active vendor PyTorch environment and `setuptools_scm>=8`.
+Use the packaged FlagCX API and shared library for both communication paths.
 
 ```bash
-pip install -e ".[qwen38-musa]"
-export FLAGCX_PATH=/path/to/FlagCX
+unset FLAGCX_PATH
+FLAGCX_ADAPTOR=musa pip install --no-build-isolation -e ".[qwen38-musa]"
 MODEL_PATH=/models/Qwen3.8-Flash-Next bash examples/qwen3_8_flash_next_musa.sh
 ```
 

@@ -380,3 +380,20 @@ def test_gdn_non_target_keeps_native_path():
     marker = object()
     instance = SimpleNamespace(forward_native=lambda *args: marker)
     assert gdn_norm.gated_rmsnorm_oot(instance, torch.empty(1)) is marker
+
+
+def test_unregistered_fused_op_uses_runtime_resolution():
+    from sglang_fl import _make_dispatch_hook
+
+    class UnregisteredOp:
+        def forward_native(self):
+            return "native"
+
+        def forward_selected(self):
+            return "selected"
+
+    op = UnregisteredOp()
+    hook = _make_dispatch_hook({})
+    selected = hook(lambda self: self.forward_selected, op)
+    assert selected() == "selected"
+    assert hook(None, op) is selected

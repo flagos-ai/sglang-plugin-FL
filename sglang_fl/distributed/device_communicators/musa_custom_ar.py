@@ -33,7 +33,7 @@ class MusaCustomAllreduce:
     requires_graph_capture_registration_recapture = False
 
     def __init__(self, group, device, max_size=2 * 1024 * 1024):
-        from flaggems_sglang.runtime.backend._mthreads.communication import all_reduce
+        from flagcx.musa import all_reduce
 
         self.kernels = all_reduce
         self.group, self.device = group, torch.device(device)
@@ -140,17 +140,16 @@ class MusaCustomAllreduce:
             slot = self.graph_rank_data[self._graph_next]
             self._graph_next += 1
             self._graph_inputs.append(tensor)
-            self.kernels.module(shot).sgl_musa_custom_ar_launch(
+            self.kernels.launch_registered(
                 slot,
                 self.signal_ptrs,
                 out,
                 self.meta_ptrs[self.rank],
                 self.rank,
-                8,
                 shot,
             )
         else:
-            self.kernels.pybind_module(shot).launch_unregistered(
+            self.kernels.launch_unregistered(
                 self.rank_data,
                 self.signal_ptrs,
                 tensor,
@@ -158,7 +157,6 @@ class MusaCustomAllreduce:
                 self.meta_ptrs[self.rank],
                 self.buffer_ptrs[self.rank],
                 self.rank,
-                8,
                 shot,
             )
         return out
