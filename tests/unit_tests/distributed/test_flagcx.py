@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -42,13 +44,20 @@ def _disabled_comm():
     return comm
 
 
-def test_import_flagcx_wrapper_requires_flagcx_path(monkeypatch) -> None:
+def test_import_installed_flagcx_api(monkeypatch) -> None:
     from sglang_fl.distributed.device_communicators.flagcx import _import_flagcx_wrapper
 
     monkeypatch.delenv("FLAGCX_PATH", raising=False)
-
-    with pytest.raises(RuntimeError, match="FLAGCX_PATH environment variable is not set"):
-        _import_flagcx_wrapper()
+    api = Mock()
+    monkeypatch.setitem(sys.modules, "flagcx", SimpleNamespace(api=api))
+    assert _import_flagcx_wrapper() == (
+        api.FLAGCXLibrary,
+        api.buffer_type,
+        api.flagcxComm_t,
+        api.flagcxDataTypeEnum,
+        api.flagcxRedOpTypeEnum,
+        api.flagcxUniqueId,
+    )
 
 
 def test_import_flagcx_wrapper_rejects_invalid_path(monkeypatch) -> None:

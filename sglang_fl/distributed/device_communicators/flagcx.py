@@ -21,9 +21,9 @@ Adapted from vllm-plugin-FL's PyFlagcxCommunicator pattern:
   https://github.com/flagos-ai/vllm-plugin-FL
 
 Requirements:
-  - FLAGCX_PATH env var pointing to FlagCX installation
-  - libflagcx.so built at $FLAGCX_PATH/build/lib/
-  - FlagCX Python wrapper at $FLAGCX_PATH/plugin/interservice/flagcx_wrapper.py
+  - Install the FlagCX wheel with flagcx.api and libflagcx.so, or set
+    FLAGCX_PATH to a legacy source build with plugin.interservice.
+
 
 Usage:
   SGLANG_FL_DIST_BACKEND=flagcx FLAGCX_PATH=/path/to/FlagCX \
@@ -43,35 +43,24 @@ logger = logging.getLogger(__name__)
 
 
 def _import_flagcx_wrapper():
-    """Import FlagCX wrapper, adding FLAGCX_PATH to sys.path if needed."""
+    """Use the installed FlagCX API unless a legacy build was requested."""
     flagcx_path = os.getenv("FLAGCX_PATH")
-    if not flagcx_path:
-        raise RuntimeError(
-            "FLAGCX_PATH environment variable is not set. "
-            "Set it to the FlagCX installation directory."
-        )
-    if not os.path.isdir(flagcx_path):
-        raise RuntimeError(f"FLAGCX_PATH={flagcx_path} is not a valid directory.")
-
-    if flagcx_path not in sys.path:
-        sys.path.append(flagcx_path)
-
-    from plugin.interservice.flagcx_wrapper import (
-        FLAGCXLibrary,
-        buffer_type,
-        flagcxComm_t,
-        flagcxDataTypeEnum,
-        flagcxRedOpTypeEnum,
-        flagcxUniqueId,
-    )
+    if flagcx_path:
+        if not os.path.isdir(flagcx_path):
+            raise RuntimeError(f"FLAGCX_PATH={flagcx_path} is not a valid directory.")
+        if flagcx_path not in sys.path:
+            sys.path.append(flagcx_path)
+        from plugin.interservice import flagcx_wrapper as api
+    else:
+        from flagcx import api
 
     return (
-        FLAGCXLibrary,
-        buffer_type,
-        flagcxComm_t,
-        flagcxDataTypeEnum,
-        flagcxRedOpTypeEnum,
-        flagcxUniqueId,
+        api.FLAGCXLibrary,
+        api.buffer_type,
+        api.flagcxComm_t,
+        api.flagcxDataTypeEnum,
+        api.flagcxRedOpTypeEnum,
+        api.flagcxUniqueId,
     )
 
 
@@ -93,6 +82,7 @@ class FlagCXCommunicator:
         self.available = False
 
         self._stream_cache = {}
+        self._use_inplace_all_reduce = False
 
         # Import FlagCX wrapper
         try:
@@ -113,7 +103,11 @@ class FlagCXCommunicator:
 
         # Load libflagcx.so
         flagcx_path = os.getenv("FLAGCX_PATH")
-        library_path = os.path.join(flagcx_path, "build", "lib", "libflagcx.so")
+        library_path = (
+            os.path.join(flagcx_path, "build", "lib", "libflagcx.so")
+            if flagcx_path
+            else None
+        )
         try:
             self.flagcx = FLAGCXLibrary(library_path)
         except Exception as e:
@@ -183,8 +177,7 @@ class FlagCXCommunicator:
         return torch.cuda.current_stream().cuda_stream
 
     def _sync_current_stream(self):
-        """Synchronize the vendor-specific current stream for this device.
-        """
+        """Synchronize the vendor-specific current stream for this device."""
         device_str = str(self.device)
         if "npu" in device_str:
             stream = torch.npu.current_stream()
@@ -195,9 +188,7 @@ class FlagCXCommunicator:
         try:
             stream.synchronize()
         except RuntimeError as e:
-            logger.error(
-                "stream.synchronize() failed on %s: %s", device_str, e
-            )
+            logger.error("stream.synchronize() failed on %s: %s", device_str, e)
             raise
 
     def _get_stream(self):
@@ -206,8 +197,7 @@ class FlagCXCommunicator:
         cached = self._stream_cache.get(handle)
         if cached is not None:
             return cached
-        from plugin.interservice.flagcx_wrapper import flagcxStream_t
-        new_stream = flagcxStream_t()
+        new_stream = ctypes.c_void_p()
         self.flagcx.FLAGCX_CHECK(
             self.flagcx.devHandle.contents.streamCopy(
                 ctypes.byref(new_stream),
@@ -219,7 +209,17 @@ class FlagCXCommunicator:
 
     def _flagcx_all_reduce(self, tensor: torch.Tensor) -> torch.Tensor:
         """Internal all_reduce using FlagCX API."""
-        out_tensor = torch.empty_like(tensor)
+        out_tensor = (
+            tensor
+            if self._use_inplace_all_reduce
+            and self.device.type == "musa"
+            and tensor.dtype == torch.bfloat16
+            and tensor.is_contiguous()
+            and tensor.ndim == 2
+            and 1 <= tensor.shape[0] <= 16384
+            and tensor.shape[1] in (2560, 10240)
+            else torch.empty_like(tensor)
+        )
         flagcx_stream = self._get_stream()
         self.flagcx.flagcxAllReduce(
             self._buffer_type(tensor.data_ptr()),
@@ -242,7 +242,8 @@ class FlagCXCommunicator:
         )
         out = self._flagcx_all_reduce(input_)
         # Copy result back to input (in-place semantics expected by SGLang)
-        input_.copy_(out)
+        if out is not input_:
+            input_.copy_(out)
         return input_
 
     def reduce_scatter(self, output: torch.Tensor, input_: torch.Tensor):
