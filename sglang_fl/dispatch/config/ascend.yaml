@@ -52,3 +52,11 @@ flagos_blacklist:
 # "5254" was caused by the missing attention_backend, NOT by flagos mrotary.
 # Do NOT re-add MRotaryEmbedding here without first re-checking attention_backend.
 # (When this key is absent the plugin defaults to oot_blacklist = [].)
+
+op_backends:
+  chunk_gated_delta_rule:
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - vendor
+  fused_moe:
+    - vendor

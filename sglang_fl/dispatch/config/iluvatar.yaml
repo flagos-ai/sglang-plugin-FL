@@ -1,2 +1,13 @@
 # SGLang-FL Dispatch Configuration for Iluvatar platform
 prefer: flagos
+
+op_backends:
+  chunk_gated_delta_rule:
+    - flagos
+    - vendor
+  fused_recurrent_gated_delta_rule_packed_decode:
+    - flagos
+    - vendor
+  fused_moe:
+    - flagos
+    - vendor
