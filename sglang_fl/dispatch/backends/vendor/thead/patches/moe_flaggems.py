@@ -82,7 +82,8 @@ def patch_moe_flaggems() -> None:
     # FlagGems tries a TLE kernel first on every call; PPU lacks
     # tle.distributed_barrier, so each call fails (~31 ms) before falling back
     # to the plain Triton path (~0.1 ms). HAS_TLE is read at call time.
-    fg_align = sys.modules.get("flag_gems.fused.moe_align_block_size")
+    # FlagGems moved the helper from fused to deprecated. Follow its export.
+    fg_align = sys.modules.get(flag_gems.moe_align_block_size.__module__)
     if fg_align is not None and getattr(fg_align, "HAS_TLE", False):
         fg_align.HAS_TLE = False
 
