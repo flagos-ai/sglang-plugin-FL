@@ -3,8 +3,8 @@
 
 platform: musa
 
-# Docker image for this hardware (tag: 0.5.18-musa-ci-20260909)
-ci_image: harbor.baai.ac.cn/plugin/sglang-plugin-fl@sha256:8c31e56f542ed1e7d2a07bf95c241b7700eb4945014cdc48da73dd77c261207b
+# Docker image for this hardware (tag: 0.5.18-musa5.2-ci-20261224)
+ci_image: harbor.baai.ac.cn/flagos-dev/sglang-plugin-fl:0.5.18-musa5.2-ci-20261224
 
 # Runner labels for this hardware
 runner_labels:
