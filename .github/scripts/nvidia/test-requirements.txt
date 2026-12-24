@@ -1,0 +1,4 @@
+# Test runner setup.sh installs into the ephemeral CI job container (the
+# operations runtime ships no test packages).
+pytest==9.1.1
+pytest-timeout==2.4.0
