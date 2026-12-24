@@ -1,13 +1,15 @@
 # Copyright (c) 2026 BAAI. All rights reserved.
-"""SGLang FLA contracts implemented with FlagGems 5.3.4 kernels."""
+"""SGLang FLA contracts implemented with FlagGems / FlagGems-sglang kernels."""
 
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import Optional, Tuple
 
 import torch
-import torch.nn.functional as F
+
+logger = logging.getLogger(__name__)
 
 
 def _chunk_kernels():
@@ -32,23 +34,24 @@ def _recurrent_kernel():
     return fused_recurrent_gated_delta_rule_fwd
 
 
-def _packed_decode_kernel():
-    import triton
-    from flag_gems.fused.FLA.fused_recurrent import (
-        fused_recurrent_gated_delta_rule_large_t_fwd_kernel,
-    )
-
-    return triton, fused_recurrent_gated_delta_rule_large_t_fwd_kernel
-
-
 def is_fla_op_available(op_name: str) -> bool:
-    """An installed FlagGems version may omit individual fused kernels."""
+    """Check for a supported implementation of the requested FLA operator."""
+    if op_name == "fused_recurrent_gated_delta_rule_packed_decode":
+        try:
+            import flaggems_sglang
+
+            kernel = flaggems_sglang.get_op(op_name)
+        except ModuleNotFoundError as e:
+            if e.name != "flaggems_sglang":
+                logger.warning("Failed to import flaggems_sglang: %s", e)
+            return False
+        except Exception as e:
+            logger.warning("Failed to load %s from flaggems_sglang: %s", op_name, e)
+            return False
+        return callable(kernel)
     try:
         if op_name == "chunk_gated_delta_rule":
             return all(callable(kernel) for kernel in _chunk_kernels())
-        if op_name == "fused_recurrent_gated_delta_rule_packed_decode":
-            triton, kernel = _packed_decode_kernel()
-            return hasattr(kernel, "__getitem__") and callable(triton.next_power_of_2)
         if op_name == "fused_recurrent_gated_delta_rule":
             kernel = _recurrent_kernel()
             return (
@@ -231,6 +234,11 @@ def fused_recurrent_gated_delta_rule_flagos(
     return output, final_state if output_final_state else None
 
 
+def _unit_last_stride(tensor: torch.Tensor) -> torch.Tensor:
+    """The packed kernel reads channels consecutively but accepts padded rows."""
+    return tensor if tensor.stride(-1) == 1 else tensor.contiguous()
+
+
 def fused_recurrent_gated_delta_rule_packed_decode_flagos(
     mixed_qkv: torch.Tensor,
     a: torch.Tensor,
@@ -280,58 +288,23 @@ def fused_recurrent_gated_delta_rule_packed_decode_flagos(
     if batch == 0:
         return out, initial_state
 
-    query, key, value = torch.split(
-        mixed_qkv, (query_dim, query_dim, value_heads * value_dim), -1
-    )
-    # Use the [V,K] kernel directly: the public FlagGems wrapper selects a
-    # short-sequence [K,V] kernel at T=1, which also lacks PAD_SLOT_ID guards.
-    # Its large-T kernel implements the same recurrence for a single token
-    # while safely reading/updating SGLang's live cache (including graph replay).
-    query = query.reshape(batch, 1, query_heads, key_dim).contiguous()
-    key = key.reshape(batch, 1, query_heads, key_dim).contiguous()
-    value = value.reshape(batch, 1, value_heads, value_dim).contiguous()
-    g = -A_log.float().exp() * F.softplus(
-        a.float() + dt_bias.float(), beta=1.0, threshold=20.0
-    )
-    beta = b.float().sigmoid()
-    triton, kernel = _packed_decode_kernel()
-    block_k = triton.next_power_of_2(key_dim)
-    block_v = min(triton.next_power_of_2(value_dim), 32)
-    grid = (1, triton.cdiv(value_dim, block_v), batch * value_heads)
-    kernel[grid](
-        q=query,
-        k=key,
-        v=value,
-        g=g[:, None].contiguous(),
-        beta=beta[:, None].contiguous(),
-        o=out,
-        h0=initial_state,
-        ht=initial_state,
-        num_accepted_tokens=None,
+    import flaggems_sglang
+
+    op_name = "fused_recurrent_gated_delta_rule_packed_decode"
+    kernel = flaggems_sglang.get_op(op_name)
+    if not callable(kernel):
+        raise RuntimeError(f"flaggems_sglang does not provide {op_name}")
+
+    kernel(
+        mixed_qkv=_unit_last_stride(mixed_qkv),
+        a=a.contiguous(),
+        b=b.contiguous(),
+        A_log=A_log.contiguous(),
+        dt_bias=dt_bias.contiguous(),
         scale=scale,
-        cu_seqlens=torch.arange(batch + 1, device=mixed_qkv.device, dtype=torch.long),
-        ssm_state_indices=ssm_state_indices,
-        N=batch,
-        T=1,
-        B=batch,
-        H=query_heads,
-        HV=value_heads,
-        K=key_dim,
-        V=value_dim,
-        BK=block_k,
-        BV=block_v,
-        stride_init_state_token=initial_state.stride(0),
-        stride_final_state_token=initial_state.stride(0),
-        stride_indices_seq=ssm_state_indices.stride(0),
-        stride_indices_tok=1,
-        IS_BETA_HEADWISE=False,
-        USE_QK_L2NORM_IN_KERNEL=use_qk_l2norm_in_kernel,
-        INPLACE_FINAL_STATE=True,
-        IS_KDA=False,
-        num_warps=1,
-        num_stages=3,
+        initial_state=initial_state,
+        out=out,
+        ssm_state_indices=ssm_state_indices.contiguous(),
+        use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
     )
-    # SGLang 0.5.18 writes zero output for PAD_SLOT_ID. FlagGems skips those
-    # rows entirely, so finish that public contract without touching the cache.
-    out.masked_fill_((ssm_state_indices < 0)[:, None, None, None], 0)
     return out, initial_state
