@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import TYPE_CHECKING, List, Optional
 
 import torch
 import triton
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from sglang.srt.speculative.eagle_utils import TreeMaskMode
@@ -108,9 +111,30 @@ def gdn_verify_gcu(original, *args, **kwargs):
     return fused_sigmoid_gating_delta_rule_update_gcu(*args, **kwargs)
 
 
+def scheduler_init_gcu(original, self, server_args, *args, **kwargs):
+    # MTP on GCU: synchronous scheduling avoids efrt cross-stream aborts; graphs retained.
+    result = original(self, server_args, *args, **kwargs)
+    if getattr(server_args, "speculative_algorithm", None) is not None:
+        from . import logprob as _logprob_patch
+
+        _logprob_patch.SPEC_GRAPH_MODE = not server_args.disable_cuda_graph
+    if getattr(server_args, "speculative_algorithm", None) is not None and self.enable_overlap:
+        logger.warning(
+            "GCU speculative decoding uses synchronous scheduling to avoid "
+            "efrt cross-stream transfer aborts; graph settings are retained",
+        )
+        self.enable_overlap = False
+    return result
+
+
 def patch_speculative():
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
+    HookRegistry.register(
+        "sglang.srt.managers.scheduler.Scheduler.__init__",
+        scheduler_init_gcu,
+        HookType.AROUND,
+    )
     targets = (
         ("sglang.srt.speculative.eagle_utils.build_tree_kernel_efficient", build_tree_gcu),
         ("sglang.srt.speculative.eagle_utils.verify_tree_greedy_func", verify_greedy_gcu),
