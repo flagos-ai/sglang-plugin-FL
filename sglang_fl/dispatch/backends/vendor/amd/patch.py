@@ -12,14 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""AMD ROCm patches for sglang's Triton fused-MoE runner.
+"""AMD ROCm patches for sglang's Triton fused-MoE runner and the PP receive path.
 
 On ROCm, sglang's fused MoE calls sgl_kernel for moe_align_block_size and the
 gated activations. sgl_kernel's ROCm build only targets the archs below, so on
 other AMD GPUs (e.g. Radeon gfx1201) these calls are routed to FlagGems' Triton
 kernels instead. The arch is checked on first call, when the device is known.
+
+With pipeline parallelism over FlagCX, CommunicatorFL.recv_tensor_dict
+reassembles TP-sliced tensors with an all_gather on the attention-TP group. It
+runs on the scheduling stream, while the other micro-batch's CUDA graph may
+still be running collectives on the same FlagCX communicator; on ROCm this
+deadlocks (plain RCCL does the same). The attention-TP group therefore gets a
+second FlagCX communicator that only this all_gather uses.
 """
 
+import functools
 import importlib
 import logging
 
@@ -112,6 +120,103 @@ _PATCHES = (
 )
 
 
+_GC_TARGET = "sglang.srt.distributed.parallel_state.GroupCoordinator"
+_PP_RECV_COMM = "_flagos_amd_pp_recv_comm"
+_pp_recv_patched = False
+
+
+class _PPRecvAllGatherGroup:
+    """The attention-TP group as recv_tensor_dict sees it, with its all_gather
+    on the group's PP-receive communicator."""
+
+    def __init__(self, group, comm):
+        self.world_size = group.world_size
+        self.rank_in_group = group.rank_in_group
+        self._comm = comm
+
+    def _all_gather_into_tensor(self, output, input_):
+        self._comm.all_gather(output, input_)
+
+
+def _wrap_recv_tensor_dict(original):
+    @functools.wraps(original)
+    def recv_tensor_dict(self, src, recv_object_fn, all_gather_group=None):
+        comm = getattr(all_gather_group, _PP_RECV_COMM, None)
+        if comm is not None:
+            all_gather_group = _PPRecvAllGatherGroup(all_gather_group, comm)
+        return original(self, src, recv_object_fn, all_gather_group=all_gather_group)
+
+    return recv_tensor_dict
+
+
+def _create_pp_recv_comm(result, group, *args, **kwargs):
+    """AFTER hook on GroupCoordinator.__init__.
+
+    The PP group is created after the attention-TP group, on every rank and
+    before the KV cache is sized, so creating the communicator here is collective
+    over the attention-TP group.
+    """
+    # Ranks of one attention-TP group sit in different PP groups, so nothing
+    # PP-group-local may decide whether this collective creation happens.
+    if not getattr(group, "unique_name", "").startswith("pp:"):
+        return
+    if getattr(group, "world_size", 1) <= 1:
+        return
+    from sglang.srt.distributed.parallel_state import get_attn_tp_group
+
+    try:
+        attn_tp_group = get_attn_tp_group()
+    except AssertionError as e:
+        logger.warning(
+            "AMD PP receive: attention-TP group not initialized when the PP group "
+            "was created; the PP receive all_gather keeps the shared FlagCX "
+            "communicator and can hang under concurrency with CUDA graphs (%s)",
+            e,
+        )
+        return
+    tp_flagcx = getattr(
+        getattr(attn_tp_group, "fl_communicator", None), "_flagcx_comm", None
+    )
+    if not tp_flagcx or tp_flagcx.disabled:
+        return
+    if getattr(attn_tp_group, _PP_RECV_COMM, None) is not None:
+        return
+    from sglang_fl.distributed.device_communicators.flagcx import FlagCXCommunicator
+
+    comm = FlagCXCommunicator(
+        group=attn_tp_group.cpu_group, device=attn_tp_group.device
+    )
+    if not comm.available:
+        raise RuntimeError(
+            "FlagCX communicator for the PP receive all_gather failed to "
+            f"initialize (world_size={attn_tp_group.world_size})"
+        )
+    setattr(attn_tp_group, _PP_RECV_COMM, comm)
+    logger.info(
+        "AMD PP receive: FlagCX communicator for the all_gather created "
+        "(world_size=%d, rank=%d)",
+        attn_tp_group.world_size,
+        attn_tp_group.rank_in_group,
+    )
+
+
+def _patch_pp_recv_all_gather() -> None:
+    global _pp_recv_patched
+    if _pp_recv_patched:
+        return
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    from sglang_fl.distributed.communicator import CommunicatorFL
+
+    CommunicatorFL.recv_tensor_dict = _wrap_recv_tensor_dict(
+        CommunicatorFL.recv_tensor_dict
+    )
+    HookRegistry.register(
+        f"{_GC_TARGET}.__init__", _create_pp_recv_comm, HookType.AFTER
+    )
+    _pp_recv_patched = True
+
+
 def patch() -> None:
     if torch.version.hip is None:
         return
@@ -133,6 +238,7 @@ def patch() -> None:
         wrapped._flagos_amd_patched = True
         setattr(module, attr, wrapped)
     logger.info("AMD fused MoE patch applied")
+    _patch_pp_recv_all_gather()
 
 
 patch()
