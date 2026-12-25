@@ -32,6 +32,9 @@ muh = "muh"
 mis = "mis"
 
 [default.extend-identifiers]
+# Keep the released FDB-v3 recording ID and the upstream MiniCPM-o HiFT keyword.
+"finance_18_6998abd731d2ec50d067d5bd" = "finance_18_6998abd731d2ec50d067d5bd"
+"voiced_threshod" = "voiced_threshod"
 # Recorded Hygon runtime commit; preserve the exact SHA in validation evidence.
 "8029ba2" = "8029ba2"
 
