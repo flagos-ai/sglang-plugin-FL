@@ -55,8 +55,13 @@ def _detected_vendor() -> Optional[str]:
 def _resolve_cuda_platform() -> str:
     # T-Head PPU exposes the CUDA API unchanged; only FlagGems'
     # DeviceDetector tells it apart from NVIDIA.
-    if _detected_vendor() == "thead":
+    vendor = _detected_vendor()
+    if vendor == "thead":
         return "thead"
+    # ROCm torch also reports a working torch.cuda; FlagGems tells AMD apart
+    # (Hygon DCU stays "nvidia").
+    if vendor == "amd":
+        return "amd"
     return "nvidia"
 
 
@@ -65,7 +70,7 @@ def get_platform_name() -> str:
     Detect the current hardware platform.
 
     Returns:
-        Platform name string: 'ascend', 'musa', 'iluvatar', 'thead', 'nvidia', or 'unknown'
+        Platform name string: 'ascend', 'musa', 'iluvatar', 'thead', 'amd', 'nvidia', or 'unknown'
     """
     try:
         import torch
