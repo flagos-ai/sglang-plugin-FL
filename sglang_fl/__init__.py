@@ -1108,6 +1108,23 @@ def load_plugin():
             # hop on every decode step of every GDN layer.
             fla_excluded_ops = ("fused_recurrent_gated_delta_rule_packed_decode",)
             fla_excluded_gdn_ops = ("fused_recurrent_gated_delta_rule_packed_decode",)
+        elif device_info is not None and device_info.vendor_name == "nvidia":
+            # SGLang >=0.5.2x hybrid GDN models (Qwen3.5/3.6/3.8 family) fail
+            # to capture decode CUDA graphs when the FLA kernels route through
+            # the dispatch bridges (observed: cuda_graph={decode=0.00} with
+            # the patch active vs decode=4.25s without, ~11x decode TPOT).
+            # On NVIDIA these ops resolve to the vendor (native SGLang Triton)
+            # implementations anyway, so leave them byte-for-byte upstream and
+            # keep the native call path intact for CUDA graph capture. The
+            # rest of the dispatch layers (ATen, fused ops, platform) stay on.
+            fla_excluded_ops = (
+                "chunk_gated_delta_rule",
+                "fused_recurrent_gated_delta_rule_packed_decode",
+            )
+            fla_excluded_gdn_ops = (
+                "chunk_gated_delta_rule",
+                "fused_recurrent_gated_delta_rule_packed_decode",
+            )
         patch_fla_functions(
             excluded_ops=fla_excluded_ops,
             excluded_gdn_ops=fla_excluded_gdn_ops,
