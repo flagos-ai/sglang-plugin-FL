@@ -17,12 +17,9 @@ echo "=== Installation complete ==="
 python - <<'PY'
 from pathlib import Path
 import importlib.metadata as metadata
-# Import torch_musa before flag_gems: the MUSA 5.2 image sets
-# TORCH_DEVICE_BACKEND_AUTOLOAD=0, so torch.musa is only attached to torch after
-# torch_musa is imported, and FlagGems probes torch.musa during import.
-import torch_musa
 import flag_gems
 import sglang_fl
+import torch_musa
 import triton
 
 assert Path(sglang_fl.__file__).resolve().parent == Path.cwd() / "sglang_fl"

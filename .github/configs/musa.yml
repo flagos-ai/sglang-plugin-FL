@@ -25,6 +25,10 @@ container_volumes:
 # setup.sh step installs the checkout into the image's inference environment.
 # --init: tini as PID 1 reaps orphan zombies from sglang TP workers on shutdown
 # (same rationale as nvidia/ascend).
+# Environment overrides: the MUSA 5.2 image bakes TORCH_DEVICE_BACKEND_AUTOLOAD=0
+# and a non-empty CPLUS_INCLUDE_PATH, which prevent torch.musa from being attached
+# to torch on import and break <cfenv> compilation with mcc. Reset both here; with
+# these two ENVs cleared the full CI suite passes on the 5.2 image.
 container_options: >-
   --hostname sglang-plugin-fl
   --ipc=host
@@ -33,3 +37,5 @@ container_options: >-
   --ulimit stack=67108864
   --user root
   --init
+  -e TORCH_DEVICE_BACKEND_AUTOLOAD=1
+  -e CPLUS_INCLUDE_PATH=
