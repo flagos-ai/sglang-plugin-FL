@@ -56,6 +56,10 @@ class FlagOSBackend(Backend):
 
     def is_op_available(self, op_name: str) -> bool:
         """Probe the concrete optional kernel, not just the FlagGems package."""
+        if op_name == "gemma_rms_norm":
+            from .impl.gemma_rms_norm import is_gemma_rms_norm_available
+
+            return is_gemma_rms_norm_available()
         if not self.is_available():
             return False
         if (
@@ -95,6 +99,11 @@ class FlagOSBackend(Backend):
         from .impl.normalization import rms_norm_flagos
 
         return rms_norm_flagos(obj, x, residual)
+
+    def gemma_rms_norm(self, obj, x, residual=None):
+        from .impl.gemma_rms_norm import gemma_rms_norm_flagos
+
+        return gemma_rms_norm_flagos(obj, x, residual)
 
     def rotary_embedding(
         self,
