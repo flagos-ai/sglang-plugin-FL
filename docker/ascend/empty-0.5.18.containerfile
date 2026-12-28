@@ -153,7 +153,7 @@ RUN chmod 0755 /usr/local/bin/verify-sglang-fl-ascend && \
 
 LABEL ai.flagos.sglang.version="${SGLANG_VERSION}" \
       ai.flagos.sglang.revision="${SGLANG_COMMIT}" \
-      ai.flagos.sglang-plugin-fl.version="0.1.0" \
+      ai.flagos.sglang-plugin-fl.version="0.4.0" \
       ai.flagos.sglang-plugin-fl.revision="${SGLANG_FL_REVISION}" \
       ai.flagos.flaggems.revision="${FLAGGEMS_COMMIT}" \
       ai.flagos.flagcx.revision="${FLAGCX_COMMIT}" \
