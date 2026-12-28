@@ -86,43 +86,6 @@ def _fake_recurrent(**kwargs):
     return output, state
 
 
-class _FakePackedKernel:
-    def __init__(self, calls):
-        self.calls = calls
-
-    def __getitem__(self, grid):
-        def launch(**kwargs):
-            self.calls.append(kwargs)
-            assert kwargs["T"] == 1 and kwargs["INPLACE_FINAL_STATE"]
-            assert grid[2] == kwargs["B"] * kwargs["HV"]
-            output, _ = _fake_recurrent(
-                q=kwargs["q"],
-                k=kwargs["k"],
-                v=kwargs["v"],
-                g=kwargs["g"],
-                beta=kwargs["beta"],
-                scale=kwargs["scale"],
-                initial_state=kwargs["h0"],
-                inplace_final_state=True,
-                cu_seqlens=kwargs["cu_seqlens"],
-                ssm_state_indices=kwargs["ssm_state_indices"],
-                use_qk_l2norm_in_kernel=kwargs["USE_QK_L2NORM_IN_KERNEL"],
-                _state_is_kv=False,
-            )
-            valid = (kwargs["ssm_state_indices"] >= 0)[:, None, None, None]
-            kwargs["o"].copy_(torch.where(valid, output, kwargs["o"]))
-
-        return launch
-
-
-def _fake_packed_runtime(calls):
-    runtime = SimpleNamespace(
-        next_power_of_2=lambda n: 1 << (n - 1).bit_length(),
-        cdiv=lambda n, d: (n + d - 1) // d,
-    )
-    return runtime, _FakePackedKernel(calls)
-
-
 @pytest.mark.parametrize("length,heads", [(1, 2), (2, 1), (3, 2), (65, 2)])
 @pytest.mark.parametrize("output_final_state", [False, True])
 def test_recurrent_preserves_public_state_and_optional_final(
@@ -243,72 +206,6 @@ def test_chunk_transposes_states_scatter_and_h_contract(monkeypatch, head_first)
     torch.testing.assert_close(actual, v.transpose(1, 2) if head_first else v)
 
 
-@pytest.mark.parametrize("batch", [1, 3, 65])
-def test_packed_decode_independent_rows_fp32_gates_and_inplace_cache(
-    monkeypatch, batch
-):
-    torch.manual_seed(123)
-    heads, value_heads, key_dim, value_dim = 1, 2, 4, 3
-    mixed = torch.randn(
-        batch, 2 * heads * key_dim + value_heads * value_dim, dtype=torch.float16
-    )
-    a, b = (torch.randn(batch, value_heads, dtype=torch.float16) for _ in range(2))
-    A_log, dt_bias = torch.rand(value_heads), torch.rand(value_heads)
-    state = torch.randn(batch + 1, value_heads, value_dim, key_dim)
-    original = state.clone()
-    indices = torch.arange(batch - 1, -1, -1)
-    if batch > 1:
-        indices[-1] = -1
-    out = torch.full((batch, 1, value_heads, value_dim), 7.0, dtype=mixed.dtype)
-    calls = []
-
-    monkeypatch.setattr(
-        fla, "_packed_decode_kernel", lambda: _fake_packed_runtime(calls)
-    )
-    actual_out, actual_state = (
-        fla.fused_recurrent_gated_delta_rule_packed_decode_flagos(
-            mixed,
-            a,
-            b,
-            A_log,
-            dt_bias,
-            0.5,
-            state,
-            out,
-            indices,
-            True,
-        )
-    )
-    assert actual_out is out and actual_state is state
-    assert calls[0]["q"].shape == (batch, 1, heads, key_dim)
-    assert calls[0]["g"].dtype == calls[0]["beta"].dtype == torch.float32
-    q, k, v = mixed.split(
-        (heads * key_dim, heads * key_dim, value_heads * value_dim), -1
-    )
-    q, k = (x.reshape(batch, 1, heads, key_dim) for x in (q, k))
-    v = v.reshape(batch, 1, value_heads, value_dim)
-    g = -A_log.exp() * torch.nn.functional.softplus(a.float() + dt_bias)
-    selected = original[indices.clamp_min(0)].clone()
-    expected, final, _ = _reference(
-        q,
-        k,
-        v,
-        g[:, None],
-        b.float().sigmoid()[:, None],
-        selected,
-        torch.arange(batch + 1),
-        0.5,
-        True,
-    )
-    for row, index in enumerate(indices):
-        if index >= 0:
-            torch.testing.assert_close(out[row], expected[row])
-            torch.testing.assert_close(state[index], final[row])
-        else:
-            torch.testing.assert_close(out[row], torch.zeros_like(out[row]))
-    torch.testing.assert_close(state[-1], original[-1])
-
-
 def _moe_inputs():
     config = SimpleNamespace(
         activation="silu",
@@ -406,7 +303,7 @@ def test_optional_kernel_capabilities_are_probed_per_operator(monkeypatch):
     monkeypatch.setattr(
         fla, "_recurrent_kernel", lambda: lambda output_final_state=True: None
     )
-    monkeypatch.setattr(fla, "_packed_decode_kernel", lambda: (None, None))
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", None)
     monkeypatch.setattr(fused_moe, "is_fused_moe_available", lambda: False)
     registry = OpRegistry()
     register_builtins(registry)
@@ -423,7 +320,11 @@ def test_optional_kernel_capabilities_are_probed_per_operator(monkeypatch):
     monkeypatch.setattr(
         fla, "_recurrent_kernel", lambda: lambda inplace_final_state=True: None
     )
-    monkeypatch.setattr(fla, "_packed_decode_kernel", lambda: _fake_packed_runtime([]))
+    fake_pkg = ModuleType("flaggems_sglang")
+    fake_pkg.get_op = {
+        "fused_recurrent_gated_delta_rule_packed_decode": lambda **kwargs: None
+    }.get
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", fake_pkg)
     assert impls["chunk_gated_delta_rule"][0].is_available()
     assert impls["fused_recurrent_gated_delta_rule"][0].is_available()
     assert impls["fused_recurrent_gated_delta_rule_packed_decode"][0].is_available()
@@ -442,7 +343,17 @@ def test_new_flagos_defaults_do_not_replace_other_vendors(
     monkeypatch.setattr(FlagOSBackend, "_available", True)
     monkeypatch.delattr(torch, "corex", raising=False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(fla, "is_fla_op_available", lambda name: True)
+    real_is_fla_op_available = fla.is_fla_op_available
+    monkeypatch.setattr(
+        fla,
+        "is_fla_op_available",
+        lambda name: (
+            real_is_fla_op_available(name)
+            if name == "fused_recurrent_gated_delta_rule_packed_decode"
+            else True
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", None)
     monkeypatch.setattr(fused_moe, "is_fused_moe_available", lambda: True)
     backend = FlagOSBackend()
     registry = OpRegistry()
@@ -453,6 +364,16 @@ def test_new_flagos_defaults_do_not_replace_other_vendors(
         "fused_recurrent_gated_delta_rule_packed_decode",
         "fused_moe",
     ):
+        assert not backend.is_op_available(name)
+        assert not impls[name][0].is_available()
+    fake_pkg = ModuleType("flaggems_sglang")
+    fake_pkg.get_op = {
+        "fused_recurrent_gated_delta_rule_packed_decode": lambda **kwargs: None
+    }.get
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", fake_pkg)
+    assert backend.is_op_available("fused_recurrent_gated_delta_rule_packed_decode")
+    assert impls["fused_recurrent_gated_delta_rule_packed_decode"][0].is_available()
+    for name in ("chunk_gated_delta_rule", "fused_moe"):
         assert not backend.is_op_available(name)
         assert not impls[name][0].is_available()
     assert (
