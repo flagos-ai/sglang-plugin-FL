@@ -25,11 +25,21 @@ runs on the scheduling stream, while the other micro-batch's CUDA graph may
 still be running collectives on the same FlagCX communicator; on ROCm this
 deadlocks (plain RCCL does the same). The attention-TP group therefore gets a
 second FlagCX communicator that only this all_gather uses.
+
+hipBLASLt, which serves the dense GEMMs (nn.Linear) on ROCm, is not batch
+invariant by default: StaggerU starts each tile's K loop at an offset that
+depends on the tile's position, and split-K solutions (which need workspace) are
+picked by batch size. The same request can then give different tokens depending
+on what it is batched with. TENSILE_DISABLE_STAGGERU=1 and
+HIPBLASLT_WORKSPACE_SIZE=1 turn both off. They are read once per process, at its
+first GEMM, so they are set here at plugin load; values already in the
+environment win. SGLANG_FL_AMD_BATCH_INVARIANT_GEMM=0 keeps the vendor defaults.
 """
 
 import functools
 import importlib
 import logging
+import os
 
 import torch
 
@@ -217,9 +227,23 @@ def _patch_pp_recv_all_gather() -> None:
     _pp_recv_patched = True
 
 
+def _set_hipblaslt_batch_invariant_env() -> None:
+    flag = os.environ.get("SGLANG_FL_AMD_BATCH_INVARIANT_GEMM", "1").strip().lower()
+    if flag in ("0", "false", "off"):
+        return
+    os.environ.setdefault("TENSILE_DISABLE_STAGGERU", "1")
+    os.environ.setdefault("HIPBLASLT_WORKSPACE_SIZE", "1")
+    logger.info(
+        "AMD hipBLASLt: TENSILE_DISABLE_STAGGERU=%s HIPBLASLT_WORKSPACE_SIZE=%s",
+        os.environ["TENSILE_DISABLE_STAGGERU"],
+        os.environ["HIPBLASLT_WORKSPACE_SIZE"],
+    )
+
+
 def patch() -> None:
     if torch.version.hip is None:
         return
+    _set_hipblaslt_batch_invariant_env()
     # import_module, not "import a.b.c as m": the triton_utils package re-exports
     # functions with the same names as these submodules.
     pkg = "sglang.srt.layers.moe.moe_runner.triton_utils"
