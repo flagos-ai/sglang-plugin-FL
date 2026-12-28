@@ -318,6 +318,8 @@ def test_nvidia_config_has_only_required_flaggems_safety_fallbacks() -> None:
         "_index_put_impl_",
         "count_nonzero",
         "mm",
+        "native_layer_norm",
+        "_foreach_copy_",
     ]
 
 

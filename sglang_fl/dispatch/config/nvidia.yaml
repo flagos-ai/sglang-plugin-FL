@@ -42,3 +42,5 @@ flagos_blacklist:
   - _index_put_impl_
   - count_nonzero
   - mm
+  - native_layer_norm
+  - _foreach_copy_
