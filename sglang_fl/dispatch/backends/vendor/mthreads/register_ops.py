@@ -32,14 +32,60 @@ def _bind_is_available(fn, is_available_fn):
     return wrapper
 
 
+@functools.lru_cache(maxsize=None)
+def _flaggems_sglang_operator(name):
+    try:
+        from flaggems_sglang import get_op
+    except ImportError:
+        return None
+    return get_op(name)
+
+
+def _flaggems_sglang_impl(name, is_available):
+    operator = functools.partial(_flaggems_sglang_operator, name)
+
+    def run(*args, **kwargs):
+        return operator()(*args, **kwargs)
+
+    return OpImpl(
+        op_name=name,
+        impl_id="vendor.musa",
+        kind=BackendImplKind.VENDOR,
+        fn=_bind_is_available(run, lambda: is_available() and operator() is not None),
+        vendor="mthreads",
+        priority=BackendPriority.VENDOR,
+    )
+
+
 def register_builtins(registry) -> None:
     """Register all MUSA (VENDOR) operator implementations."""
+    from .impl.activation import silu_and_mul_clamp_musa
     from .musa import MusaBackend
 
     backend = MusaBackend()
     is_avail = backend.is_available
 
     impls = [
+        OpImpl(
+            op_name="silu_and_mul_clamp",
+            impl_id="vendor.musa",
+            kind=BackendImplKind.VENDOR,
+            fn=_bind_is_available(silu_and_mul_clamp_musa, is_avail),
+            vendor="mthreads",
+            priority=BackendPriority.VENDOR,
+        ),
+        _flaggems_sglang_impl("eagle_greedy_verify", is_avail),
+        _flaggems_sglang_impl("dequantize_dsa_fa3_kv", is_avail),
+        _flaggems_sglang_impl("dsa_short_paged_indices", is_avail),
+        _flaggems_sglang_impl("index_dsa_fa3_slots", is_avail),
+        _flaggems_sglang_impl("remap_dsa_fa3_slots", is_avail),
+        _flaggems_sglang_impl("masked_swiglu_fp8", is_avail),
+        _flaggems_sglang_impl("masked_swiglu_fp8_from_bounded_dispatch", is_avail),
+        _flaggems_sglang_impl("mhc_post_four_streams", is_avail),
+        _flaggems_sglang_impl("moe_topk_from_sigmoid_scores", is_avail),
+        _flaggems_sglang_impl("per_token_group_quant_fp8_row_major", is_avail),
+        _flaggems_sglang_impl("fp8_prefill_moe_plan", is_avail),
+        _flaggems_sglang_impl("run_fp8_prefill_moe_plan", is_avail),
         OpImpl(
             op_name="silu_and_mul",
             impl_id="vendor.musa",

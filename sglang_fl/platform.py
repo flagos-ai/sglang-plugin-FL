@@ -38,6 +38,8 @@ import torch
 from sglang.srt.platforms.device_mixin import DeviceCapability, PlatformEnum
 from sglang.srt.platforms.interface import SRTPlatform
 
+from sglang_fl.utils import has_stock_glm53_runtime
+
 logger = logging.getLogger(__name__)
 
 # Distributed backend mapping: vendor_name -> default backend
@@ -99,6 +101,15 @@ class PlatformFL(SRTPlatform):
         # Set class-level attributes expected by DeviceMixin
         self.device_name = self._device_type
         self.device_type = self._device_type
+        if (
+            self._device_type == "musa"
+            and has_stock_glm53_runtime()
+            and hasattr(self, "capabilities")
+        ):
+            self.capabilities = type(self.capabilities)(
+                supports_triton=True,
+                graph_capture=True,
+            )
 
         # Resolve distributed backend
         self._dist_backend = self._resolve_dist_backend()
@@ -151,6 +162,30 @@ class PlatformFL(SRTPlatform):
 
     def is_out_of_tree(self) -> bool:
         return True
+
+    def supports_speculative_algorithm(self, algorithm: str) -> bool:
+        return (
+            self._vendor_name == "mthreads"
+            and self._device_type == "musa"
+            and self._device_count > 0
+            and algorithm == "EAGLE"
+            and has_stock_glm53_runtime()
+        )
+
+    def support_mamba_cache_extra_buffer(self) -> bool:
+        """Expose the snapshot support that SGLang enables for native MUSA."""
+        if not (
+            self._vendor_name == "mthreads"
+            and self._device_type == "musa"
+            and self._device_count > 0
+            and has_stock_glm53_runtime()
+        ):
+            return False
+        from sglang_fl.dispatch.backends.vendor.mthreads.patches.mamba_snapshot import (
+            mamba_snapshots_available,
+        )
+
+        return mamba_snapshots_available()
 
     def get_compile_backend(self, mode: str | None = None):
         """Return the compilation backend for this platform.
@@ -292,6 +327,12 @@ class PlatformFL(SRTPlatform):
             )
 
             return NPUGraphRunner
+        if self._device_type == "musa" and has_stock_glm53_runtime():
+            from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
+                DecodeCudaGraphRunner,
+            )
+
+            return DecodeCudaGraphRunner
         try:
             # SGLang >= 0.5.14 split the graph runner by execution phase.
             from sglang.srt.model_executor.runner import DecodeCudaGraphRunner
@@ -302,6 +343,34 @@ class PlatformFL(SRTPlatform):
             from sglang.srt.model_executor.cuda_graph_runner import CudaGraphRunner
 
             return CudaGraphRunner
+
+    def get_speculative_graph_runner_cls(self, algorithm: str, phase: str) -> type | None:
+        if not self.supports_speculative_algorithm(algorithm):
+            return None
+        if phase == "draft_extend":
+            from sglang.srt.runtime_context import attention_backends, get_spec
+
+            spec = get_spec()
+            prefill, decode = attention_backends()
+            attention = decode if spec.speculative_attention_mode == "decode" else prefill
+            backend = spec.speculative_draft_attention_backend or attention
+            # The generic draft-worker resolver filters out DSA before selecting
+            # the model worker. The extend backend uses the phase's DSA selection.
+            if backend not in {"dsa", "nsa"}:
+                return None
+            from sglang.srt.speculative.eagle_draft_extend_cuda_graph_runner import (
+                EAGLEDraftExtendCudaGraphRunner,
+            )
+
+            return EAGLEDraftExtendCudaGraphRunner
+        elif phase != "draft_decode":
+            return None
+
+        from sglang.srt.speculative.eagle_draft_cuda_graph_runner import (
+            EAGLEDraftCudaGraphRunner,
+        )
+
+        return EAGLEDraftCudaGraphRunner
 
     def get_mha_kv_pool_cls(self) -> type:
         if self._device_type == "npu":
@@ -377,7 +446,7 @@ class PlatformFL(SRTPlatform):
         return self._vendor_name == "nvidia" and self._device_type == "cuda"
 
     def is_pin_memory_available(self, device=None) -> bool:
-        if device is not None and str(device) == "cpu":
+        if device is not None and str(device).partition(":")[0] != self._device_type:
             return False
         # TXDA ("txda"; the old entry "tsingmicro" is the vendor name and never
         # matched): torch_txda's pin_memory() returns an unpinned tensor

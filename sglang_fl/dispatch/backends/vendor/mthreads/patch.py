@@ -343,22 +343,81 @@ def _patch_gdn_packed_decode_precision() -> None:
         )
 
 
+def _apply_glm53_patches() -> None:
+    from .patches.decode_hicache import setup_decode_hicache
+    from .patches.decode_storage_admission import setup_decode_storage_admission
+    from .patches.dsa_fa3 import apply_dsa_fa3_patches
+    from .patches.deepep_init import setup_deepep_init
+    from .patches.eagle_greedy import apply_eagle_greedy_patch
+    from .patches.fp8_cache_scale import apply_fp8_cache_scale_patch
+    from .patches.fp8_prefill_moe import setup_fp8_prefill_moe
+    from .patches.graph_allocator import apply_graph_allocator_patch
+    from .patches.group_quant import setup_group_quant
+    from .patches.hc_prenorm import apply_hc_prenorm_patch
+    from .patches.hicache_direct_io import apply_hicache_direct_io_patch
+    from .patches.inductor_bench import apply_inductor_bench_patch
+    from .patches.kpool import apply_kpool_patches
+    from .patches.lm_head import apply_lm_head_patch
+    from .patches.mamba_snapshot import apply_mamba_snapshot_patches
+    from .patches.masked_swiglu import setup_masked_swiglu
+    from .patches.mhc_post import setup_mhc_post
+    from .patches.moe_router import setup_moe_router
+    from .patches.pd_interlock import apply_pd_interlock_patches
+    from .patches.prefill_cache import setup_prefill_cache
+    from .patches.prefill_chunk_limit import apply_prefill_chunk_limit_patch
+    from .patches.prefill_graph import setup_prefill_capture_scope
+    from .patches.radix_checkpoint import apply_radix_checkpoint_patch
+    from .patches.swiglu_clamp import apply_swiglu_clamp_patch
+
+    setup_decode_hicache()
+    setup_decode_storage_admission()
+    apply_dsa_fa3_patches()
+    setup_deepep_init()
+    apply_eagle_greedy_patch()
+    apply_fp8_cache_scale_patch()
+    setup_prefill_capture_scope()
+    setup_fp8_prefill_moe()
+    apply_graph_allocator_patch()
+    setup_group_quant()
+    apply_hc_prenorm_patch()
+    apply_hicache_direct_io_patch()
+    apply_inductor_bench_patch()
+    apply_kpool_patches()
+    apply_lm_head_patch()
+    apply_mamba_snapshot_patches()
+    setup_masked_swiglu()
+    setup_mhc_post()
+    setup_moe_router()
+    apply_pd_interlock_patches()
+    setup_prefill_cache()
+    apply_prefill_chunk_limit_patch()
+    apply_radix_checkpoint_patch()
+    apply_swiglu_clamp_patch()
+
+
 def apply_musa_patches() -> None:
     global _patches_applied
     if _patches_applied:
         return
 
+    from sglang_fl.utils import has_stock_glm53_runtime
+
     from .triton_compat import patch_triton_pdl_symbols
     from .lifecycle import apply_musa_lifecycle_patches
 
+    glm53_runtime = has_stock_glm53_runtime()
     patch_triton_pdl_symbols()
-    _patch_gdn_packed_decode_precision()
+    if not glm53_runtime:
+        _patch_gdn_packed_decode_precision()
     _patch_vision_flash_attention()
     _patch_pp_send_recv_order()
     _patch_pp_launch_batch_add_sync()
     _patch_multimodal_mask()
     _patch_fp32_tp_all_reduce()
-    apply_musa_lifecycle_patches()
+    if glm53_runtime:
+        _apply_glm53_patches()
+    else:
+        apply_musa_lifecycle_patches()
     _patches_applied = True
     logger.info("All MUSA PP patches applied successfully")
 

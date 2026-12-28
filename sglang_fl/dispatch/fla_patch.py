@@ -9,6 +9,11 @@ logger = logging.getLogger(__name__)
 
 # Store original (unpatched) FLA functions so backends can call them without recursion.
 _originals = {}
+_LEGACY_FLA_MODULES = {
+    "sglang.srt.layers.attention.fla",
+    "sglang.srt.layers.attention.fla.chunk",
+    "sglang.srt.layers.attention.fla.fused_recurrent",
+}
 
 
 def get_original(name: str):
@@ -109,6 +114,12 @@ def patch_fla_functions(
 
         return _originals
 
+    except ModuleNotFoundError as e:
+        if e.name not in _LEGACY_FLA_MODULES:
+            logger.error("Failed to patch FLA functions: %s", e)
+        # Newer SGLang's FLA APIs have different state update arguments and
+        # defaults. Keep their native dispatch until the bridges support them.
+        return None
     except Exception as e:
         logger.error(f"Failed to patch FLA functions: {e}")
         return None

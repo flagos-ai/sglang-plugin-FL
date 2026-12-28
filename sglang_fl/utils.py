@@ -27,6 +27,7 @@ process-wide singleton returned by ``get_device_info()``.
 from __future__ import annotations
 
 from functools import lru_cache
+from importlib.util import find_spec
 from typing import Optional
 
 _SUPPORTED_VENDORS: frozenset[str] = frozenset({
@@ -34,6 +35,11 @@ _SUPPORTED_VENDORS: frozenset[str] = frozenset({
     "thead", "gcu", "kunlunxin", "hygon",
     "iluvatar", "tsingmicro",
 })
+
+
+def has_stock_glm53_runtime() -> bool:
+    """Check for the upstream GLM-5.3 Flash model implementation."""
+    return find_spec("sglang.srt.models.glm5_next") is not None
 
 
 class DeviceInfo:

@@ -44,3 +44,17 @@ def test_runtime_fallback_scope(arch, nodes, spec, disabled):
 
 def test_legacy_args_do_not_require_new_api():
     apply_musa_runtime_defaults(SimpleNamespace())
+
+
+def test_platform_defaults_resolver_does_not_expose_legacy_accessor():
+    args = SimpleNamespace(
+        speculative_algorithm="EAGLE",
+        disable_overlap_schedule=False,
+        disable_cuda_graph=False,
+        mamba_radix_cache_strategy="auto",
+    )
+
+    apply_musa_runtime_defaults(args)
+
+    assert not args.disable_overlap_schedule
+    assert not args.disable_cuda_graph
