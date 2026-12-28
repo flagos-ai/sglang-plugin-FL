@@ -16,22 +16,35 @@
 
 from __future__ import annotations
 
+import logging
+
 import torch
+
+logger = logging.getLogger(__name__)
+
+
+def is_silu_and_mul_available() -> bool:
+    try:
+        import flaggems_sglang
+
+        kernel = flaggems_sglang.get_op("silu_and_mul")
+    except ModuleNotFoundError as e:
+        if e.name != "flaggems_sglang":
+            logger.warning("Failed to import flaggems_sglang: %s", e)
+        return False
+    except Exception as e:
+        logger.warning("Failed to load silu_and_mul from flaggems_sglang: %s", e)
+        return False
+    return callable(kernel)
 
 
 def silu_and_mul_flagos(obj, x: torch.Tensor) -> torch.Tensor:
-    """
-    SiLU activation followed by element-wise multiplication using FlagGems.
+    """Pass the packed [..., 2*d] input directly to FlagGems-sglang."""
+    import flaggems_sglang
 
-    Args:
-        obj: The calling nn.Module (unused, for interface consistency)
-        x: Input tensor of shape [..., 2*d]
+    op_name = "silu_and_mul"
+    kernel = flaggems_sglang.get_op(op_name)
+    if not callable(kernel):
+        raise RuntimeError(f"flaggems_sglang does not provide {op_name}")
 
-    Returns:
-        Output tensor of shape [..., d]
-    """
-    from flag_gems.modules.activation import gems_silu_and_mul
-
-    d = x.shape[-1] // 2
-    x1, x2 = x[..., :d], x[..., d:]
-    return gems_silu_and_mul(x1, x2)
+    return kernel(x)

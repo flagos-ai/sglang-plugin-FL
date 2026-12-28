@@ -44,7 +44,10 @@ def register_builtins(registry) -> None:
             op_name="silu_and_mul",
             impl_id="default.flagos",
             kind=BackendImplKind.DEFAULT,
-            fn=_bind_is_available(backend.silu_and_mul, is_avail),
+            fn=_bind_is_available(
+                backend.silu_and_mul,
+                functools.partial(backend.is_op_available, "silu_and_mul"),
+            ),
             vendor=None,
             priority=BackendPriority.DEFAULT,
         ),

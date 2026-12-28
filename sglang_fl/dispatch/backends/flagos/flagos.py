@@ -56,6 +56,10 @@ class FlagOSBackend(Backend):
 
     def is_op_available(self, op_name: str) -> bool:
         """Probe the concrete optional kernel, not just the FlagGems package."""
+        if op_name == "silu_and_mul":
+            from .impl.activation import is_silu_and_mul_available
+
+            return is_silu_and_mul_available()
         if not self.is_available():
             return False
         if (
