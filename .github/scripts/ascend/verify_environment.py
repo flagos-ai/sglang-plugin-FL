@@ -20,7 +20,7 @@ from pathlib import Path
 
 EXPECTED_RUNTIME_DISTRIBUTIONS = {
     "sglang": "0.5.18",
-    "sglang-fl": "0.1.0",
+    "sglang-fl": "0.4.0",
     "torch": "2.8.0+cpu",
     "torch-npu": "2.8.0.post2",
     "transformers": "5.12.1",
@@ -48,7 +48,7 @@ EXPECTED_FLAGTREE_SOURCE = (
 )
 EXPECTED_CANN921_DISTRIBUTIONS = {
     "sglang": "0.5.18",
-    "sglang-fl": "0.1.0",
+    "sglang-fl": "0.4.0",
     "torch": "2.13.0+cpu",
     "torch-npu": "2.13.0",
     "transformers": "5.12.1",
