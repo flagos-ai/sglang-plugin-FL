@@ -17,6 +17,10 @@
 Auto-imported by ``sglang_fl.load_plugin()`` (see ``_apply_vendor_patches``).
 """
 
+from .patches.dsv4_prefill_selection import (
+    patch_dsv4_prefill_selection as patch_dsv4_prefill_selection,
+)
+from .patches.dsv4_w8a8_qkv_scales import patch_dsv4_w8a8_qkv_scales
 from .patches.graph_capture_status import patch_graph_capture_status
 from .patches.jit_cuda_arch import patch_jit_cuda_arch
 from .patches.moe_flaggems import patch_moe_flaggems
@@ -36,6 +40,7 @@ def apply_thead_patches() -> None:
     patch_jit_cuda_arch()
     patch_moe_flaggems()
     patch_graph_capture_status()
+    patch_dsv4_w8a8_qkv_scales()
 
 
 apply_thead_patches()
