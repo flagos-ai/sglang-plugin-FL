@@ -1,29 +1,20 @@
 # Copyright (c) 2026 BAAI. All rights reserved.
-"""SGLang FLA contracts implemented with FlagGems 5.3.4 kernels."""
+"""SGLang FLA contracts implemented with FlagGems and FlagGems-sglang."""
 
 from __future__ import annotations
 
 import inspect
+import logging
 from typing import Optional, Tuple
 
 import torch
 import torch.nn.functional as F
 
+from .chunk_gated_delta_rule import run_chunk_kernel
 
-def _chunk_kernels():
-    from flag_gems.fused.FLA.chunk_delta_h import chunk_gated_delta_rule_fwd_h
-    from flag_gems.fused.FLA.chunk_o import chunk_fwd_o
-    from flag_gems.fused.FLA.fused_cumsum_kkt_solve_tril import (
-        chunk_gated_delta_rule_fused_cumsum_kkt_solve_tril,
-    )
-    from flag_gems.fused.FLA.wy_fast import recompute_w_u_fwd
+logger = logging.getLogger(__name__)
 
-    return (
-        chunk_gated_delta_rule_fused_cumsum_kkt_solve_tril,
-        recompute_w_u_fwd,
-        chunk_gated_delta_rule_fwd_h,
-        chunk_fwd_o,
-    )
+_CHUNK_OP = "chunk_gated_delta_rule_fwd"
 
 
 def _recurrent_kernel():
@@ -42,10 +33,21 @@ def _packed_decode_kernel():
 
 
 def is_fla_op_available(op_name: str) -> bool:
-    """An installed FlagGems version may omit individual fused kernels."""
+    """Check for a supported implementation of the requested FLA operator."""
+    if op_name == "chunk_gated_delta_rule":
+        try:
+            import flaggems_sglang
+
+            kernel = flaggems_sglang.get_op(_CHUNK_OP)
+        except ModuleNotFoundError as e:
+            if e.name != "flaggems_sglang":
+                logger.warning("Failed to import flaggems_sglang: %s", e)
+            return False
+        except Exception as e:
+            logger.warning("Failed to load %s from flaggems_sglang: %s", _CHUNK_OP, e)
+            return False
+        return callable(kernel)
     try:
-        if op_name == "chunk_gated_delta_rule":
-            return all(callable(kernel) for kernel in _chunk_kernels())
         if op_name == "fused_recurrent_gated_delta_rule_packed_decode":
             triton, kernel = _packed_decode_kernel()
             return hasattr(kernel, "__getitem__") and callable(triton.next_power_of_2)
@@ -58,12 +60,6 @@ def is_fla_op_available(op_name: str) -> bool:
     except (ImportError, AttributeError, TypeError, ValueError):
         pass
     return False
-
-
-def _l2norm(x: torch.Tensor) -> torch.Tensor:
-    # F.normalize clamps the norm; SGLang's FLA l2norm adds epsilon instead.
-    xf = x.float()
-    return (xf * torch.rsqrt(xf.square().sum(-1, keepdim=True) + 1e-6)).to(x.dtype)
 
 
 def chunk_gated_delta_rule_flagos(
@@ -81,10 +77,41 @@ def chunk_gated_delta_rule_flagos(
 ):
     """Return (output, None, chunk_states), updating indexed cache slots.
 
-    SGLang stores states as [V, K], whereas FlagGems' chunk kernels use [K, V].
-    The intermediate states must use SGLang's fixed 64-token chunk size too.
+    SGLang stores [V, K] states and tracks the entry state of each 64-token
+    chunk. FlagGems-sglang returns only the final [K, V] state per call.
     """
-    cumsum_solve, recompute, recurrent, output_kernel = _chunk_kernels()
+    if cu_seqlens is not None or initial_state_indices is not None:
+        device = getattr(torch, q.device.type, None)
+        capturing = getattr(device, "is_current_stream_capturing", None)
+        if callable(capturing) and capturing():
+            # Ragged history sizes and masked slot writes depend on device data.
+            from sglang_fl.dispatch.fla_patch import get_original
+
+            native = get_original("chunk_gated_delta_rule")
+            if native is None:
+                raise RuntimeError(
+                    "Original SGLang chunk function unavailable during capture"
+                )
+            return native(
+                q,
+                k,
+                v,
+                g,
+                beta,
+                scale,
+                initial_state,
+                initial_state_indices,
+                cu_seqlens,
+                head_first,
+                use_qk_l2norm_in_kernel,
+            )
+
+    import flaggems_sglang
+
+    kernel = flaggems_sglang.get_op(_CHUNK_OP)
+    if not callable(kernel):
+        raise RuntimeError(f"flaggems_sglang does not provide {_CHUNK_OP}")
+
     if head_first:
         q, k, v, g, beta = (x.transpose(1, 2) for x in (q, k, v, g, beta))
     if cu_seqlens is not None and q.shape[0] != 1:
@@ -111,56 +138,26 @@ def chunk_gated_delta_rule_flagos(
         state = state.masked_fill(~valid[:, None, None, None], 0)
     elif initial_state is not None and initial_state.shape[0] != num_sequences:
         raise ValueError("initial_state must have one state per sequence")
-    if state is not None:
-        state = state.transpose(-1, -2).contiguous()
 
-    if use_qk_l2norm_in_kernel:
-        q, k = _l2norm(q), _l2norm(k)
-    q, k, v, g, beta = (x.contiguous() for x in (q, k, v, g, beta))
-    cu_seqlens = cu_seqlens.contiguous() if cu_seqlens is not None else None
-    scale = k.shape[-1] ** -0.5 if scale is None else float(scale)
-
-    # The public FlagGems chunk wrapper suppresses h by default and can select
-    # chunks smaller than 64. Compose its same subkernels explicitly so SGLang
-    # can use h for radix state tracking without changing process-global flags.
-    g_cumsum, A = cumsum_solve(
-        g=g,
-        k=k,
-        beta=beta,
-        cu_seqlens=cu_seqlens,
-        chunk_size=64,
-        output_dtype=k.dtype,
-    )
-    w, u = recompute(k=k, v=v, beta=beta, A=A, g_cumsum=g_cumsum, cu_seqlens=cu_seqlens)
-    h, v_new, final_state = recurrent(
-        k=k,
-        w=w,
-        u=u,
-        g=g_cumsum,
-        initial_state=state,
-        output_final_state=True,
-        chunk_size=64,
-        cu_seqlens=cu_seqlens,
-    )
-    output = output_kernel(
-        q=q,
-        k=k,
-        v=v_new,
-        h=h,
-        g=g_cumsum,
-        scale=scale,
-        cu_seqlens=cu_seqlens,
-        chunk_size=64,
+    output, final_state, history = run_chunk_kernel(
+        kernel,
+        q,
+        k,
+        v,
+        g,
+        beta,
+        scale,
+        state,
+        cu_seqlens,
+        save_final_state=indices is not None,
+        use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
     )
     if indices is not None:
-        state_to_copy = final_state[valid].transpose(-1, -2).to(initial_state.dtype)
-        if hasattr(torch, "corex"):
-            # FlagGems index_copy_ derives destination offsets from source strides.
-            state_to_copy = state_to_copy.contiguous()
-        initial_state.index_copy_(0, indices[valid], state_to_copy)
+        updated = final_state[valid].transpose(-1, -2).to(initial_state.dtype)
+        initial_state.index_copy_(0, indices[valid], updated.contiguous())
     if head_first:
         output = output.transpose(1, 2)
-    return output.to(q.dtype), None, h.transpose(-1, -2).contiguous()
+    return output, None, history
 
 
 def fused_recurrent_gated_delta_rule_flagos(

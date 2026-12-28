@@ -181,66 +181,57 @@ def test_recurrent_variable_length_and_zero_initial_state(monkeypatch):
     torch.testing.assert_close(final, expected_final)
 
 
-def _mock_chunk_pipeline(monkeypatch):
-    captured = {}
-
-    def cumsum(**kwargs):
-        assert kwargs["chunk_size"] == 64
-        captured.update(kwargs)
-        return kwargs["g"], object()
-
-    def recompute(**kwargs):
-        return kwargs["k"], kwargs["v"]
-
-    def recurrent(**kwargs):
-        assert kwargs["chunk_size"] == 64
-        assert kwargs["output_final_state"]
-        captured["state"] = kwargs["initial_state"]
-        return torch.empty(1, 1, 1, 4, 3), kwargs["u"], captured["final"]
-
-    def output(**kwargs):
-        return captured["output"]
-
-    monkeypatch.setattr(
-        fla, "_chunk_kernels", lambda: (cumsum, recompute, recurrent, output)
-    )
-    return captured
-
-
 @pytest.mark.parametrize("head_first", [False, True])
 def test_chunk_transposes_states_scatter_and_h_contract(monkeypatch, head_first):
-    q, k = (torch.randn(1, 3, 1, 4) for _ in range(2))
-    v = torch.randn(1, 3, 1, 3)
-    g = -torch.rand(1, 3, 1)
+    def kernel(q, k, v, g, beta, scale, initial_state, **kwargs):
+        assert kwargs["output_final_state"]
+        assert kwargs["use_qk_l2norm_in_kernel"]
+        out, final, _ = _reference(
+            q,
+            k,
+            v,
+            g,
+            beta,
+            initial_state.transpose(-1, -2).clone(),
+            [0, q.shape[1]],
+            scale,
+            normalize=True,
+        )
+        return out, final.transpose(-1, -2).contiguous()
+
+    package = ModuleType("flaggems_sglang")
+    package.get_op = {"chunk_gated_delta_rule_fwd": kernel}.get
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", package)
+
+    torch.manual_seed(23)
+    q, k = (torch.randn(1, 68, 1, 4, dtype=torch.float16) for _ in range(2))
+    v = torch.randn(1, 68, 2, 3, dtype=q.dtype)
+    g = -torch.rand(1, 68, 2)
     beta = torch.rand_like(g)
-    state = torch.arange(48).reshape(4, 1, 3, 4).float()
-    original = state.clone()
+    state = torch.randn(4, 2, 3, 4)
     indices = torch.tensor([2, -1, 0])
-    captured = _mock_chunk_pipeline(monkeypatch)
-    captured["final"] = torch.arange(36).reshape(3, 1, 4, 3).float()
-    captured["output"] = v
+    cu = torch.tensor([0, 65, 66, 68])
+    selected = state[indices.clamp_min(0)]
+    selected[1].zero_()
+    expected, updated, history = _reference(
+        q, k, v, g, beta, selected.clone(), cu, 0.5, normalize=True
+    )
+    expected_state = state.clone()
+    expected_state[2], expected_state[0] = updated[0], updated[2]
+    expected_h = torch.stack((selected[0], history[0][63], selected[1], selected[2]))
+
     args = (q, k, v, g, beta)
     if head_first:
         args = tuple(x.transpose(1, 2) for x in args)
     actual, final, h = fla.chunk_gated_delta_rule_flagos(
-        *args,
-        0.5,
-        state,
-        indices,
-        torch.tensor([0, 1, 2, 3]),
-        head_first,
-        True,
+        *args, 0.5, state, indices, cu, head_first, True
     )
-    expected_selected = original[indices.clamp_min(0)].transpose(-1, -2).contiguous()
-    expected_selected[1].zero_()
-    torch.testing.assert_close(captured["state"], expected_selected)
-    torch.testing.assert_close(captured["k"], fla._l2norm(k))
-    torch.testing.assert_close(state[2], captured["final"][0].transpose(-1, -2))
-    torch.testing.assert_close(state[0], captured["final"][2].transpose(-1, -2))
-    torch.testing.assert_close(state[1], original[1])
-    torch.testing.assert_close(state[3], original[3])
-    assert final is None and h.shape == (1, 1, 1, 3, 4)
-    torch.testing.assert_close(actual, v.transpose(1, 2) if head_first else v)
+    assert final is None
+    torch.testing.assert_close(
+        actual, expected.transpose(1, 2) if head_first else expected
+    )
+    torch.testing.assert_close(h, expected_h.unsqueeze(0).to(q.dtype))
+    torch.testing.assert_close(state, expected_state)
 
 
 @pytest.mark.parametrize("batch", [1, 3, 65])
@@ -400,9 +391,7 @@ def test_optional_kernel_capabilities_are_probed_per_operator(monkeypatch):
     monkeypatch.setattr(FlagOSBackend, "_available", True)
     monkeypatch.setattr(torch, "corex", object(), raising=False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(
-        fla, "_chunk_kernels", lambda: (lambda: None, None, lambda: None, lambda: None)
-    )
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", None)
     monkeypatch.setattr(
         fla, "_recurrent_kernel", lambda: lambda output_final_state=True: None
     )
@@ -419,12 +408,15 @@ def test_optional_kernel_capabilities_are_probed_per_operator(monkeypatch):
         "fused_moe",
     ):
         assert not impls[name][0].is_available()
-    monkeypatch.setattr(fla, "_chunk_kernels", lambda: (lambda: None,) * 4)
+    package = ModuleType("flaggems_sglang")
+    package.get_op = {"chunk_gated_delta_rule_fwd": lambda **kwargs: None}.get
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", package)
+    assert impls["chunk_gated_delta_rule"][0].is_available()
+    assert not impls["fused_recurrent_gated_delta_rule_packed_decode"][0].is_available()
     monkeypatch.setattr(
         fla, "_recurrent_kernel", lambda: lambda inplace_final_state=True: None
     )
     monkeypatch.setattr(fla, "_packed_decode_kernel", lambda: _fake_packed_runtime([]))
-    assert impls["chunk_gated_delta_rule"][0].is_available()
     assert impls["fused_recurrent_gated_delta_rule"][0].is_available()
     assert impls["fused_recurrent_gated_delta_rule_packed_decode"][0].is_available()
 
@@ -442,7 +434,10 @@ def test_new_flagos_defaults_do_not_replace_other_vendors(
     monkeypatch.setattr(FlagOSBackend, "_available", True)
     monkeypatch.delattr(torch, "corex", raising=False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(fla, "is_fla_op_available", lambda name: True)
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", None)
+    monkeypatch.setattr(
+        fla, "_recurrent_kernel", lambda: lambda inplace_final_state=True: None
+    )
     monkeypatch.setattr(fused_moe, "is_fused_moe_available", lambda: True)
     backend = FlagOSBackend()
     registry = OpRegistry()
@@ -455,6 +450,11 @@ def test_new_flagos_defaults_do_not_replace_other_vendors(
     ):
         assert not backend.is_op_available(name)
         assert not impls[name][0].is_available()
+    package = ModuleType("flaggems_sglang")
+    package.get_op = {"chunk_gated_delta_rule_fwd": lambda **kwargs: None}.get
+    monkeypatch.setitem(sys.modules, "flaggems_sglang", package)
+    assert backend.is_op_available("chunk_gated_delta_rule")
+    assert impls["chunk_gated_delta_rule"][0].is_available()
     assert (
         backend.is_op_available("fused_recurrent_gated_delta_rule")
         is recurrent_available
