@@ -356,7 +356,38 @@ class PlatformFL(SRTPlatform):
 
         from sglang.srt.mem_cache.allocator import PagedTokenToKVPoolAllocator
 
-        return PagedTokenToKVPoolAllocator
+        try:
+            from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
+            from sglang.srt.mem_cache.base_swa_memory_pool import BaseSWAKVPool
+        except ImportError:
+            return PagedTokenToKVPoolAllocator
+
+        # SGLang's OOT branch skips its is_hybrid_swa check, so hybrid SWA
+        # models (e.g. DeepSeek-V4) must get the SWA allocator from here.
+        def _make_allocator(size, page_size, dtype, device, kvcache, need_sort):
+            if isinstance(kvcache, BaseSWAKVPool):
+                size_swa = getattr(kvcache, "size_swa", None)
+                if size_swa is None:
+                    size_swa = kvcache.swa_size
+                return SWATokenToKVPoolAllocator(
+                    size,
+                    size_swa,
+                    page_size=page_size,
+                    dtype=dtype,
+                    device=device,
+                    kvcache=kvcache,
+                    need_sort=need_sort,
+                )
+            return PagedTokenToKVPoolAllocator(
+                size,
+                page_size=page_size,
+                dtype=dtype,
+                device=device,
+                kvcache=kvcache,
+                need_sort=need_sort,
+            )
+
+        return _make_allocator
 
     # ------------------------------------------------------------------
     # Capability flags

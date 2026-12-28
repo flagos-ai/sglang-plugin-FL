@@ -30,6 +30,7 @@ API for source builds that ship their bindings in a package.
 
 import contextlib
 import ctypes
+import importlib.util
 import logging
 import os
 import sys
@@ -41,6 +42,26 @@ import torch
 import torch.distributed as dist
 
 logger = logging.getLogger(__name__)
+
+_FLAGCX_API_MODULE = "_sglang_fl_flagcx_api"
+
+
+def _load_standalone_api_file(api_file: str):
+    """Load src/flagcx/api.py standalone without executing flagcx/__init__.py."""
+    module = sys.modules.get(_FLAGCX_API_MODULE)
+    if module is not None and getattr(module, "__file__", None) == api_file:
+        return module
+    spec = importlib.util.spec_from_file_location(_FLAGCX_API_MODULE, api_file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Failed to create module spec for {api_file}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_FLAGCX_API_MODULE] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(_FLAGCX_API_MODULE, None)
+        raise
+    return module
 
 
 def _import_flagcx_api():
@@ -75,6 +96,14 @@ def _import_source_flagcx_api():
     )
     if os.path.isfile(wrapper_path):
         return import_module("plugin.interservice.flagcx_wrapper")
+
+    # FlagCX#645 moved the ctypes wrapper to src/flagcx/api.py. Load it
+    # standalone when present in the source checkout so we do not trigger
+    # flagcx/__init__.py (which loads the torch backend _C.so).
+    api_file = os.path.join(flagcx_path, "src", "flagcx", "api.py")
+    if os.path.isfile(api_file):
+        return _load_standalone_api_file(api_file)
+
     return _import_flagcx_api()
 
 
