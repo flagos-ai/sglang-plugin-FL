@@ -77,10 +77,14 @@ string in `arguments`. Reply exactly once on the same socket. Substitute
 the received ID in this example
 
 ```json
-{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"call_from_event","output":"{\"temperature_c\":18}"}}
+{"type":"conversation.item.create","item":{"type":"function_call_output","call_id":"call_from_event","output":"{\"status\":\"success\",\"temperature_c\":18}"}}
 ```
 
-The output is a string. Structured results are decoded once. The server
+The output is a string. Structured results are decoded once. The local
+mock includes `"status":"success"` inside the result so the 4.5 scheduler
+can recognize a completed invocation and block identical follow-up calls
+in the same turn. This is tool data. Realtime also accepts plain strings.
+The server
 emits `conversation.item.added` when the reply enters the queue and
 `conversation.item.done` after the model consumes it. Keep the microphone
 clock running so the next unit can use the result. Duplicate, stale and

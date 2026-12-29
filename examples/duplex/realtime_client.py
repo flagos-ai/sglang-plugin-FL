@@ -43,7 +43,12 @@ def mock_weather(name, arguments):
         or not isinstance(args["city"], str)
     ):
         raise ValueError("Unexpected tool or arguments")
-    return {"city": args["city"], "temperature_c": 18, "source": "mock"}
+    return {
+        "status": "success",
+        "city": args["city"],
+        "temperature_c": 18,
+        "source": "mock",
+    }
 
 
 def microphone(path, tail):

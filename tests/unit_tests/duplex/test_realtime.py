@@ -721,7 +721,15 @@ def test_example_wav_roundtrip(tmp_path, monkeypatch, weather):
         assert worker.tools is weather
         if weather:
             assert worker.applied == [
-                ("call-1", {"city": "Paris", "temperature_c": 18, "source": "mock"})
+                (
+                    "call-1",
+                    {
+                        "status": "success",
+                        "city": "Paris",
+                        "temperature_c": 18,
+                        "source": "mock",
+                    },
+                )
             ]
             assert len(results) == 1 and next(iter(results.values()))["applied"]
         else:
