@@ -60,6 +60,7 @@ Environment variables:
 import logging
 import multiprocessing
 import os
+import sys
 
 import torch
 
@@ -1049,6 +1050,14 @@ def load_plugin():
         logger.setLevel(logging.WARNING)
 
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    # SGLang 1.0 initializes plugins before it calls ServeBackend.run.
+    # Only explicit fl-duplex CLI processes need this profile.
+    if "sglang.cli.serve" in sys.modules and sys.argv[1:2] == ["serve"]:
+        from sglang_fl.duplex.bootstrap import configure_dispatch, requested
+
+        if requested(sys.argv):
+            configure_dispatch()
 
     # 0. Build unified config (YAML + env vars)
     config = _build_config()
