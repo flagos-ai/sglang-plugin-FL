@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
+from functools import wraps
 
 import triton
 
@@ -240,6 +242,28 @@ def _patch_triton_backend_kv_splits() -> None:
     TritonAttnBackend.init_forward_metadata = init_forward_metadata
 
 
+def _patch_c588_mla() -> None:
+    """Install the optional extend path independently of the decode split policy."""
+    if os.environ.get("SGLANG_FL_METAX_C588_MLA") != "1":
+        return
+
+    from sglang.srt.layers.attention.triton_backend import TritonAttnBackend
+
+    from .c588_mla import install
+
+    orig_init = TritonAttnBackend.__init__
+    if getattr(orig_init, "_c588_installed", False):
+        return
+
+    @wraps(orig_init)
+    def __init__(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        install(self)
+
+    __init__._c588_installed = True
+    TritonAttnBackend.__init__ = __init__
+
+
 def patch_triton_attention() -> None:
     """Replace triton decode/extend attention launch configs with MetaX-tuned ones."""
     global _patched
@@ -264,6 +288,7 @@ def patch_triton_attention() -> None:
     _wrap(extend, "_fwd_kernel")
     _wrap(extend, "_fwd_kernel_unified")
     _patch_triton_backend_kv_splits()
+    _patch_c588_mla()
 
     _patched = True
     logger.info(

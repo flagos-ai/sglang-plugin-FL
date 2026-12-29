@@ -403,6 +403,18 @@ SGLANG_FL_CONFIG=./my_config.yaml SGLANG_FL_PREFER=reference \
     --port 30000 --disable-piecewise-cuda-graph
 ```
 
+### 可选的 C588 MLA 预填充优化
+
+在已安装 MACA 工具链和 mcBLAS 的 C588 上，使用可编辑安装的源码目录，在启动服务前执行以下命令。
+
+```bash
+bash sglang_fl/dispatch/backends/vendor/metax/patches/build_c588_mla.sh
+python -m pytest -q tests/unit_tests/dispatch/test_c588_mla.py
+export SGLANG_FL_METAX_C588_MLA=1
+```
+
+该路径只处理单条序列的 BF16 因果注意力，每次扩展 1024 个 token，查询头数为 8，KV 头数为 1，Q/K 维度为 576，V 维度为 512，页大小为 1。前缀长度须为 1024 至 7168 之间的 1024 整数倍。总长为 8192 时，每个 rank 需要约 282 MiB 临时显存。其他配置、图捕获和缺少动态库时沿用原路径。取消设置环境变量即可关闭。更新 MACA 或 mcBLAS 后请重新编译并运行一致性测试。
+
 ## 调试与诊断
 
 ### Dispatch 日志
