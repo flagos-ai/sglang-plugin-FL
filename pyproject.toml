@@ -27,8 +27,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-duplex = ["einops", "numpy", "onnx>=1.18,<2", "packaging", "scipy", "soundfile>=0.12", "websockets>=15,<18"]
-duplex-test = ["onnxruntime>=1.20,<2", "pytest>=8"]
+duplex = ["einops", "numpy", "onnx>=1.18,<2", "packaging", "pillow>=10", "scipy", "soundfile>=0.12", "websockets>=15,<18"]
+duplex-test = ["onnxruntime>=1.20,<2", "openai>=2.8,<3", "pydantic>=2", "pytest>=8"]
 cuda = ["sglang==0.5.18"]
 
 [project.entry-points."sglang.serve_backends"]

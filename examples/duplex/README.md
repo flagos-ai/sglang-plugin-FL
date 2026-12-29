@@ -38,7 +38,7 @@ Keep this project's existing CUDA extra out of the install command because it
 selects an earlier SGLang. With the pinned dependencies already present,
 install FL using `python -m pip install --no-deps .` from this repository.
 The `duplex` extra lists the audio and wire dependencies. The `duplex-test`
-extra adds the speaker oracle and pytest. Keep model downloads offline.
+extra adds the SDK, speaker oracle and pytest. Keep model downloads offline.
 
 ```bash
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
@@ -84,7 +84,7 @@ and releases the reservations when an affected session ends.
 
 ```bash
 sglang serve --model-type fl-duplex --model-path "$MODEL" \
-  --host 127.0.0.1 --port 8112 --max-sessions 1 --attention-backend triton \
+  --served-model-name MiniCPM-o-4_5 --host 127.0.0.1 --port 8112 --max-sessions 1 --attention-backend triton \
   --graph --greedy --seed 41 --tool-idle-units 3 --followup-min-odds 19 \
   --report "$RUN/server.ready.json"
 ```
@@ -95,7 +95,14 @@ server is designed for a private loopback test. There is no public gateway,
 authentication, TLS or remote tool executor. Logs contain model output and
 tool arguments. Keep test output private.
 
-### Wire contract
+### OpenAI Realtime
+
+Use [the Realtime guide](REALTIME.md) for the supported subset of
+`/v1/realtime`, including flat function tools, continuous PCM audio
+and the optional SGLang-Omni media clock. Try the
+[OpenAI Python SDK client](realtime_client.py) with a local recording.
+
+### Legacy wire contract
 
 Use `ws://127.0.0.1:8112/v1/duplex` with compression disabled.
 

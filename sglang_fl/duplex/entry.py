@@ -20,6 +20,9 @@ def _run(request):
     parser = argparse.ArgumentParser(prog="sglang serve --model-type fl-duplex")
     parser.add_argument("model", nargs="?")
     parser.add_argument("--model-path", type=Path)
+    parser.add_argument(
+        "--served-model-name", help="Model identifier advertised by /v1/realtime"
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--attention-backend", default="triton")

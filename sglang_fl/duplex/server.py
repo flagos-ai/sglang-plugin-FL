@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -52,6 +53,7 @@ class Connection:
         self.worker = worker
         self.key = key
         self.origin = None
+        self.frame = None
         self.samples = 0
         self.out_samples = 0
         self.epoch = 0
@@ -60,6 +62,7 @@ class Connection:
         self.input = asyncio.Queue(maxsize=8)
         self.output = asyncio.Queue(maxsize=5)
         self.speech = SpeechDetector()
+        self.server_interrupt = True
         self.last_audible = -1.0
         self.speaking = False
         self.pending = {}
@@ -70,6 +73,7 @@ class Connection:
         self.seq = 0
         self.ended = False
         self.cancel_requested = False
+        self.started = False
 
     def elapsed(self):
         return monotonic() - self.origin if self.origin is not None else 0.0
@@ -120,8 +124,53 @@ class Connection:
         if self.input.full():
             raise BufferError("input backlog exceeds eight native units")
         self.input.put_nowait(
-            (part, self.samples, heard, self.epoch, self.abort, self.elapsed())
+            (
+                part,
+                self.samples,
+                heard,
+                self.epoch,
+                self.abort,
+                self.elapsed(),
+                self.frame,
+            )
         )
+
+        self.frame = None
+
+    async def detect(self, frame):
+        vad = self.speech.update(frame, self.samples)
+        self.samples += len(frame)
+        if self.speech.just_confirmed:
+            if (
+                self.server_interrupt
+                and self.speaking
+                and self.elapsed() - self.last_audible < 0.16
+            ):
+                await self.cut("speech", self.speech.onset)
+            await self.event(
+                "speech.confirmed",
+                sample=self.speech.onset,
+                detected_at=self.samples,
+                periodic_frames=sum(self.speech.pitched),
+            )
+        if vad:
+            await self.event(vad.pop("type"), **vad)
+
+    async def accept_reply(self, cid, name, result):
+        if self.pending.get(cid) != name or cid not in self.pending:
+            raise ValueError("invalid tool_result")
+        if not self.ended and self.input.full():
+            raise BufferError("tool reply backlog")
+        self.pending.pop(cid)
+        epoch, abort = self.issued.pop(cid, (self.epoch, self.abort))
+        reply = (cid, result)
+        if self.ended:
+            self.results.append(reply)
+        else:
+            self.input.put_nowait(ToolReply(reply, epoch, abort, self.elapsed()))
+        if not self.pending:
+            self.settled.set()
+        await self.event("tool.received", id=cid, input_sample=self.samples)
 
     async def receive(self):
         data = np.empty(INPUT_RATE, dtype=np.float32)
@@ -137,19 +186,7 @@ class Connection:
                     self.origin = monotonic()
                 frame = unpack(message, self.samples)
                 short = len(frame) < FRAME_IN
-                vad = self.speech.update(frame, self.samples)
-                self.samples += len(frame)
-                if self.speech.just_confirmed:
-                    if self.speaking and self.elapsed() - self.last_audible < 0.16:
-                        await self.cut("speech", self.speech.onset)
-                    await self.event(
-                        "speech.confirmed",
-                        sample=self.speech.onset,
-                        detected_at=self.samples,
-                        periodic_frames=sum(self.speech.pitched),
-                    )
-                if vad:
-                    await self.event(vad.pop("type"), **vad)
+                await self.detect(frame)
                 if self.speech.confirmed and self.speech.hot:
                     heard += len(frame)
                 data[size : size + len(frame)] = frame
@@ -160,6 +197,8 @@ class Connection:
                     data = np.empty_like(data)
                     heard = 0
                 continue
+            if len(message.encode()) > 32768:
+                raise ValueError("oversized control event")
             item = strict_json(message)
             kind = item["type"]
             if kind == "input.end" and not self.ended:
@@ -171,23 +210,7 @@ class Connection:
                     self.queue(data, heard)
                 await self.input.put(None)
             elif kind == "tool_result":
-                cid = item["id"]
-                if self.pending.get(cid) != item.get("name") or cid not in self.pending:
-                    raise ValueError("invalid tool_result")
-                self.pending.pop(cid)
-                epoch, abort = self.issued.pop(cid, (self.epoch, self.abort))
-                reply = (cid, item["result"])
-                if self.ended:
-                    self.results.append(reply)
-                elif self.input.full():
-                    raise BufferError("tool reply backlog")
-                else:
-                    self.input.put_nowait(
-                        ToolReply(reply, epoch, abort, self.elapsed())
-                    )
-                if not self.pending:
-                    self.settled.set()
-                await self.event("tool.received", id=cid, input_sample=self.samples)
+                await self.accept_reply(item["id"], item.get("name"), item["result"])
             elif kind == "response.cancel" and not self.ended:
                 await self.cut("client")
             elif kind == "session.cancel":
@@ -256,11 +279,18 @@ class Connection:
                 await self.relay(trace, item.epoch, item.abort)
                 await self.event("tool.step", **trace)
                 continue
-            data, offset, heard, epoch, abort, arrived = item
+            data, offset, heard, epoch, abort, arrived, frame = item
             final = self.ended and offset == self.samples
             start = self.elapsed()
             trace, audio = await self.worker(
-                "step", self.key, data, epoch, abort, heard, final
+                "step",
+                self.key,
+                data,
+                epoch,
+                abort,
+                heard,
+                final,
+                *((frame,) if frame is not None else ()),
             )
             done = self.elapsed()
             trace["worker_start_s"] = trace.pop("_worker_clock") - self.origin
@@ -284,6 +314,9 @@ class Connection:
                 )
             elif trace["voice_end"] and not abort.is_set():
                 await self.output.put((epoch, trace["turn"], b"", True))
+
+    async def send_audio(self, stamp, offset, turn, epoch, chunk):
+        await self.ws.send(OUTPUT.pack(round(stamp * 1e6), offset, turn, epoch) + chunk)
 
     async def play(self):
         due = 0.0
@@ -332,12 +365,10 @@ class Connection:
                 if level(frame) >= AUDIBLE_RMS:
                     self.speaking = True
                     self.last_audible = stamp
-                packet = (
-                    OUTPUT.pack(round(stamp * 1e6), self.out_samples, turn, epoch)
-                    + chunk
-                )
                 self.out_samples += len(frame)
-                await self.ws.send(packet)
+                await self.send_audio(
+                    stamp, self.out_samples - len(frame), turn, epoch, chunk
+                )
                 due = max(due, stamp - 0.003) + len(frame) / OUTPUT_RATE
             if epoch != self.epoch:
                 due = 0.0
@@ -350,36 +381,38 @@ class Connection:
                         "audio.done", turn=turn, epoch=epoch, samples=self.out_samples
                     )
 
+    async def open(self):
+        if self.ws.request.path != PATH:
+            raise ValueError("wrong WebSocket path")
+        hello = await asyncio.wait_for(self.ws.recv(), timeout=10)
+        if not isinstance(hello, str) or len(hello.encode()) > 32768:
+            raise ValueError("expected bounded session handshake")
+        request = strict_json(hello)
+        if request.get("type") != "session.start" or request.get("protocol") != VERSION:
+            raise ValueError("unsupported session handshake")
+        if set(request) - {"type", "protocol", "tools"}:
+            raise ValueError("unexpected session parameters")
+        functions = registry(request.get("tools", []))
+        info = await self.worker("start", self.key, functions)
+        self.started = True
+        await self.event(
+            "session.ready",
+            protocol=VERSION,
+            native_full_duplex=True,
+            input_hz=INPUT_RATE,
+            output_hz=OUTPUT_RATE,
+            pcm="s16le",
+            frame_ms=FRAME_MS,
+            unit_samples=INPUT_RATE,
+            **info,
+        )
+
     async def run(self):
         from websockets.exceptions import ConnectionClosed
 
-        started = False
         tasks = []
         try:
-            if self.ws.request.path != PATH:
-                raise ValueError("wrong WebSocket path")
-            request = strict_json(await asyncio.wait_for(self.ws.recv(), timeout=10))
-            if (
-                request.get("type") != "session.start"
-                or request.get("protocol") != VERSION
-            ):
-                raise ValueError("unsupported session handshake")
-            if set(request) - {"type", "protocol", "tools"}:
-                raise ValueError("unexpected session parameters")
-            functions = registry(request.get("tools", []))
-            info = await self.worker("start", self.key, functions)
-            started = True
-            await self.event(
-                "session.ready",
-                protocol=VERSION,
-                native_full_duplex=True,
-                input_hz=INPUT_RATE,
-                output_hz=OUTPUT_RATE,
-                pcm="s16le",
-                frame_ms=FRAME_MS,
-                unit_samples=INPUT_RATE,
-                **info,
-            )
+            await self.open()
             rx, compute, play = tasks = [
                 asyncio.create_task(coro())
                 for coro in (self.receive, self.infer, self.play)
@@ -395,8 +428,10 @@ class Connection:
                     return
                 if play in done:
                     await compute
+                    rx.cancel()
+                    await asyncio.gather(rx, return_exceptions=True)
                     state = await self.worker("stop", self.key)
-                    started = False
+                    self.started = False
                     await self.event(
                         "session.done",
                         samples=self.samples,
@@ -424,7 +459,7 @@ class Connection:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            if started:
+            if self.started:
                 state = await self.worker("stop", self.key)
                 # Only acknowledge cancellation after releasing both KV rows.
                 if self.cancel_requested:
@@ -436,6 +471,19 @@ class Connection:
                             pool=state["pool"],
                             active=state["active"],
                         )
+
+
+async def serve_connection(ws, worker, *, model, vision=False, **options):
+    key = secrets.token_hex(12)
+    if urlsplit(ws.request.path).path == "/v1/realtime":
+        from .realtime import RealtimeConnection
+
+        connection = RealtimeConnection(
+            ws, worker, key, model=model, vision=vision, **options
+        )
+    else:
+        connection = Connection(ws, worker, key, **options)
+    await connection.run()
 
 
 async def _main(opts, facts, executor):
@@ -451,8 +499,15 @@ async def _main(opts, facts, executor):
     async def worker(operation, *args):
         return await loop.run_in_executor(executor, getattr(engine, operation), *args)
 
+    from .realtime_media import MAX_MESSAGE
+
     async def connect(ws):
-        await Connection(ws, worker, secrets.token_hex(12)).run()
+        await serve_connection(
+            ws,
+            worker,
+            model=opts.served_model_name or opts.model_path.name,
+            vision=getattr(engine, "vision", None) is not None,
+        )
 
     try:
         async with listen(
@@ -460,14 +515,19 @@ async def _main(opts, facts, executor):
             opts.host,
             opts.port,
             compression=None,
-            max_size=32768,
+            max_size=MAX_MESSAGE,
             max_queue=16,
             write_limit=32768,
             origins=[None],
             close_timeout=3,
         ):
             status = await worker("status")
-            status.update(protocol=VERSION, native_full_duplex=True, path=PATH)
+            status.update(
+                protocol=VERSION,
+                native_full_duplex=True,
+                path=PATH,
+                realtime_path="/v1/realtime",
+            )
             logger.info("FL duplex ready %s", status)
             if opts.report:
                 tmp = opts.report.with_suffix(".partial")
