@@ -16,10 +16,10 @@ from time import monotonic
 import numpy as np
 import pytest
 from websockets.asyncio.client import connect
-from websockets.asyncio.server import serve
+from websockets.exceptions import InvalidStatus
 
-from sglang_fl.duplex.realtime_media import MAX_MESSAGE, Microphone
-from sglang_fl.duplex.server import serve_connection
+from sglang_fl.duplex.realtime_media import Microphone
+from sglang_fl.duplex.server import listener, serve_connection
 
 TOOL = dict(
     type="function",
@@ -67,6 +67,7 @@ class Worker:
         if operation == "start":
             if self.busy:
                 raise BufferError()
+            self.session_steps = 0
             self.tools = bool(args[0])
             self.started.append((key, args))
             return {}
@@ -99,7 +100,8 @@ class Worker:
             return dict(opened=False, turn=1, accepted=accepted), b""
         assert operation == "step"
         self.steps.append(args)
-        index = len(self.steps)
+        self.session_steps += 1
+        index = self.session_steps
         actions = []
         if self.tools and index == 1:
             actions = [dict(id="call-1", name="weather", arguments={"city": "Paris"})]
@@ -108,6 +110,10 @@ class Worker:
                 _worker_clock=monotonic(),
                 epoch=args[1],
                 turn=index,
+                index=index - 1,
+                ms={},
+                listen=False,
+                audio_samples=len(self.audio) // 2,
                 voice_end=not self.last and not actions,
                 text="" if actions else "Hi",
                 accepted=accepted,
@@ -118,13 +124,13 @@ class Worker:
 
 
 @asynccontextmanager
-async def server(worker, vision=False):
+async def server(worker, vision=False, trace_dir=None):
     async def handle(ws):
-        await serve_connection(ws, worker, model="test", vision=vision)
+        await serve_connection(
+            ws, worker, model="test", vision=vision, trace_dir=trace_dir
+        )
 
-    async with serve(
-        handle, "127.0.0.1", 0, max_size=MAX_MESSAGE, compression=None
-    ) as service:
+    async with listener(handle, "127.0.0.1", 0) as service:
         yield f"ws://127.0.0.1:{service.sockets[0].getsockname()[1]}/v1"
 
 
@@ -148,6 +154,54 @@ async def expect_error(ws, kind, **kw):
     err = (await through(ws, "error"))[-1]
     assert err["error"]["event_id"] == "bad"
     assert not err["sglang"]["fatal"]
+
+
+def test_only_realtime_upgrades_and_only_json_is_admitted(tmp_path):
+    async def check():
+        worker = Worker()
+        async with server(worker, trace_dir=tmp_path) as url:
+            for tail in (
+                "/duplex",
+                "/duplex?model=test",
+                "/realtime/",
+                "/other",
+                "/realtime%2f",
+            ):
+                with pytest.raises(InvalidStatus) as rejected:
+                    async with connect(url + tail, proxy=None):
+                        pytest.fail("unknown WebSocket upgraded")
+                assert rejected.value.response.status_code == 404
+            async with connect(url + "/realtime?model=test", proxy=None) as ws:
+                await through(ws, "session.created")
+                for kind in (
+                    "session.start",
+                    "session.cancel",
+                    "tool_result",
+                    "input.end",
+                ):
+                    await expect_error(ws, kind)
+                await ws.send(bytes(648))
+                assert (await through(ws, "error"))[-1]["error"][
+                    "code"
+                ] == "invalid_request"
+                assert not worker.started and not list(tmp_path.iterdir())
+                await send(ws, "session.update", session={"type": "realtime"})
+                await through(ws, "session.updated")
+                await ws.send(bytes(648))
+                await through(ws, "error")
+                await send(ws, "input_audio_buffer.append", audio=audio(24000))
+                await through(ws, "response.done")
+                await send(ws, "session.close")
+                await through(ws, "session.closed")
+        assert len(worker.started) == len(worker.stopped) == len(worker.steps) == 1
+        [log] = tmp_path.iterdir()
+        assert log.stat().st_mode & 0o077 == 0
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        assert rows[0]["type"] == "admitted" and rows[-1]["type"] == "released"
+        assert rows[-1]["samples"] == 16000 and rows[-1]["pool"] == [1, 1]
+        assert all("text" not in e for e in rows)
+
+    asyncio.run(check())
 
 
 def test_ga_sdk_function_and_audio():
@@ -768,5 +822,88 @@ def test_omni_reference_transport(tmp_path, monkeypatch):
         assert result["status"] == "pass" and not result["violations"], result
         assert result["coverage"]["input_output_overlap"]
         assert len(worker.steps) == 3 and worker.stopped == [worker.started[0][0]]
+
+    asyncio.run(check())
+
+
+@pytest.fixture
+def bench_path(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[3] / "examples" / "duplex")
+    )
+    monkeypatch.setenv("FL_DUPLEX_TRACE_DIR", str(tmp_path))
+    return tmp_path
+
+
+@pytest.mark.parametrize("mode", ["exact", "partial", "cancel", "disconnect"])
+def test_lifecycle_real_listener(bench_path, mode):
+    from lifecycle import one
+
+    async def check():
+        worker = Worker()
+        async with server(worker, trace_dir=bench_path) as url:
+            n = 16000 if mode == "exact" else 321
+            row = await one(url + "/realtime", np.zeros(n, dtype="<i2"), mode, [1, 1])
+            assert row["mode"] == mode and row["samples"] == n
+            assert row["drained"] == (mode in ("exact", "partial"))
+            if row["drained"]:
+                assert row["output_samples"] == 960 and row["consumed"] == n
+                assert row["units"] == 1
+            assert worker.stopped == [row["session"]]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("traced", [True, False])
+def test_local_adapter_joins_realtime_calls(bench_path, monkeypatch, traced):
+    from types import SimpleNamespace
+    from fl_provider import Client
+    from urllib.parse import urlsplit
+
+    class Mock:
+        injector = SimpleNamespace(call_log=[])
+
+        def call(self, name, city):
+            assert name == "weather" and city == "Paris"
+            return dict(status="success", temperature=18)
+
+    async def check():
+        worker = Worker()
+        if not traced:
+            monkeypatch.delenv("FL_DUPLEX_TRACE_DIR")
+        async with server(worker, trace_dir=bench_path if traced else None) as url:
+            monkeypatch.setenv("FL_DUPLEX_PORT", str(urlsplit(url).port))
+            client = Client(bench_path, Mock(), [TOOL], {"weather": {}})
+            await client.replay(np.zeros(16000 + 1600, dtype="<i2"))
+            report = client.save()
+            assert not report["closed"]["unapplied"]
+            assert report["output_samples"] == 960 and report["audible_frames"] == 2
+            assert len(client.calls) == len(worker.applied) == 1
+            call = client.calls[0]
+            assert (
+                call["call_s"]
+                <= call["result_sent_s"]
+                <= call["received_s"]
+                <= call["applied_s"]
+            )
+            assert call["id"] != "call-1"
+            if traced:
+                units = [e for e in client.events if e["type"] == "unit"]
+                acks = [e for e in client.events if e["type"] == "tool.applied"]
+                assert [u["input_sample"] for u in units] == [16000, 17600]
+                assert (
+                    acks[0]["id"] == call["id"]
+                    and acks[0]["kv_after"] > acks[0]["kv_before"]
+                )
+                assert units[1]["accepted"][0]["id"] == call["id"]
+                assert (
+                    report["closed"]["active"] == 0 and report["unit_clock"] == "worker"
+                )
+            else:
+                assert (
+                    report["unit_clock"] == "client" and "pool" not in report["closed"]
+                )
 
     asyncio.run(check())

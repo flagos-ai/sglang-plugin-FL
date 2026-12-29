@@ -362,6 +362,10 @@ def analyze(work, source, release):
         sel = metric["tool_selection_acc"]
         args = metric["argument_acc"]
         lat = d["latency"]
+        if lat.get("unit_clock") == "client" and lat.get("closed"):
+            raise ValueError(
+                "The detailed worker audit requires FL_DUPLEX_TRACE_DIR on server and client"
+            )
         u, voice, issues, sent_late = audit_clock(
             folder, lat, ev, release["cases"][case]
         )

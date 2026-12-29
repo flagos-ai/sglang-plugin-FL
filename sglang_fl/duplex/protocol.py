@@ -2,42 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-"""FL duplex wire format and input-side voice activity events."""
+"""Audio clocks and input-side voice activity detection."""
 
 from __future__ import annotations
 
-import struct
 from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
 
-VERSION = "fl-duplex/1"
-PATH = "/v1/duplex"
+PATH = "/v1/realtime"
 INPUT_RATE = 16000
 OUTPUT_RATE = 24000
 FRAME_MS = 20
 FRAME_IN = INPUT_RATE * FRAME_MS // 1000
 FRAME_OUT = OUTPUT_RATE * FRAME_MS // 1000
-# Unsigned network-order sample counters. The signal following a header is
-# little-endian mono PCM16. Last frames may be shorter than 20 ms.
-INPUT = struct.Struct("!Q")
-# Monotonic server media time (us), output sample counter, turn, epoch.
-OUTPUT = struct.Struct("!QQII")
 AUDIBLE_RMS = 0.005
-
-
-def unpack(packet, offset):
-    if (
-        not isinstance(packet, bytes)
-        or not INPUT.size < len(packet) <= INPUT.size + FRAME_IN * 2
-    ):
-        raise ValueError("expected a framed PCM16 chunk of at most 20 ms")
-    if len(packet) % 2 or INPUT.unpack_from(packet)[0] != offset:
-        raise ValueError("unaligned or discontinuous sample clock")
-    return (
-        np.frombuffer(packet, dtype="<i2", offset=INPUT.size).astype(np.float32) / 32768
-    )
 
 
 def level(frame):

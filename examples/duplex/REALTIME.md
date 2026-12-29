@@ -3,10 +3,9 @@
 Use the [Realtime WebSocket API](https://developers.openai.com/api/docs/guides/realtime-conversations)
 at `ws://127.0.0.1:8112/v1/realtime?model=MiniCPM-o-4_5`. The query must
 match `--served-model-name` (default is the model directory name). The
-[server command](README.md#run-the-server) serves this route alongside the
-existing `/v1/duplex` endpoint. It requires no changes to the SGLang host.
-Keep the listener on loopback. It has no authentication or TLS and rejects
-browser Origin headers. Use local audio and local mock tools.
+[server command](README.md#start-the-server) exposes this single route.
+Use the listener on loopback. It rejects browser Origin headers.
+Use local audio and local mock tools.
 
 ## Run an SDK client
 
@@ -37,8 +36,7 @@ Increase `--tail` for a longer response. A socket close can cut off playout.
    Slot admission happens at this point. A new socket is required to change
    the settings after admission.
 2. Send JSON text messages. Each `input_audio_buffer.append.audio` is
-   standard Base64 of mono signed PCM16 little-endian. No WAV header or
-   binary packet prefix is needed. Send at most one second per message.
+   standard Base64 of mono signed PCM16 little-endian. Send the samples without a WAV header. Send at most one second per message.
    Pace the input independently of model output. The server converts
    24 kHz to 16 kHz with a stateful low-pass filter (2 ms group delay),
    runs onset detection every 20 ms and passes one second to the model
@@ -84,8 +82,7 @@ The output is a string. Structured results are decoded once. The local
 mock includes `"status":"success"` inside the result so the 4.5 scheduler
 can recognize a completed invocation and block identical follow-up calls
 in the same turn. This is tool data. Realtime also accepts plain strings.
-The server
-emits `conversation.item.added` when the reply enters the queue and
+The server emits `conversation.item.added` when the reply enters the queue and
 `conversation.item.done` after the model consumes it. Keep the microphone
 clock running so the next unit can use the result. Duplicate, stale and
 unknown call IDs are errors.

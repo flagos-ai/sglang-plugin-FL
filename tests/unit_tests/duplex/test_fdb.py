@@ -74,8 +74,11 @@ def test_released_public_apis_and_mock_feedback(pinned, adapter, tmp_path):
     asyncio.run(client.call(sock, {"id": "local-test"}, record))
     assert len(sock.messages) == 1
     result = sock.messages[0]
-    assert result["name"] == "search_products" and result["type"] == "tool_result"
-    assert result["id"] == "local-test" and result["result"]["status"] == "success"
+    assert all(f["type"] == "function" and "function" not in f for f in schemas)
+    assert result["type"] == "conversation.item.create"
+    item = result["item"]
+    assert item["type"] == "function_call_output" and item["call_id"] == "local-test"
+    assert json.loads(item["output"])["status"] == "success"
     client.save()
     assert (
         record["mock_started_s"] <= record["mock_finished_s"] <= record["result_sent_s"]

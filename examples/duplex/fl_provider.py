@@ -21,13 +21,10 @@ import soundfile as sf
 from scipy.signal import resample_poly
 from websockets.asyncio.client import connect
 
+from bench_realtime import RealtimeStream, reply
 from sglang_fl.duplex.protocol import (
-    VERSION,
     PATH,
     FRAME_IN,
-    FRAME_OUT,
-    INPUT,
-    OUTPUT,
     INPUT_RATE,
     OUTPUT_RATE,
     level,
@@ -71,6 +68,7 @@ def schemas(path, allowed):
         required = [arg.arg for arg in args[:count]]
         out.append(
             dict(
+                type="function",
                 name=node.name,
                 description=desc,
                 parameters=dict(type="object", properties=props, required=required),
@@ -126,7 +124,8 @@ class Client:
         self.session = None
         self.first = None
         self.end = None
-        self.epoch = 0
+        self.stream = None
+        self.wire = []
 
     def stamp(self):
         return time.monotonic() - self.started
@@ -158,11 +157,7 @@ class Client:
         )
         if result.get("status") != "success":
             self.errors.append(dict(tool=name, reason="mock_error"))
-        await ws.send(
-            json.dumps(
-                dict(type="tool_result", id=event["id"], name=name, result=result)
-            )
-        )
+        await reply(ws, event["id"], result)
         record["result_sent_s"] = self.stamp()
 
     async def send(self, ws, wave):
@@ -171,45 +166,34 @@ class Client:
             target = offset / INPUT_RATE
             await asyncio.sleep(max(0.0, target - self.stamp()))
             at = self.stamp()
-            await ws.send(INPUT.pack(offset) + part.tobytes())
+            await self.stream.append(part, barge_in=self.mock is None)
             self.sent += len(part)
             self.deltas.append(
                 (offset, at, self.stamp(), level(part.astype(np.float32) / 32768))
             )
         await asyncio.sleep(max(0.0, len(wave) / INPUT_RATE - self.stamp()))
-        await ws.send(json.dumps(dict(type="input.end", samples=len(wave))))
+        await self.stream.finish()
 
     async def receive(self, ws):
-        while True:
-            message = await asyncio.wait_for(ws.recv(), timeout=60)
+        async for kind, row in self.stream.observations():
             now = self.stamp()
-            if isinstance(message, bytes):
-                us, pos, turn, epoch = OUTPUT.unpack_from(message)
-                frame = np.frombuffer(message, dtype="<i2", offset=OUTPUT.size)
-                if (
-                    pos != self.received
-                    or epoch != self.epoch
-                    or not 0 < len(frame) <= FRAME_OUT
-                ):
-                    raise ValueError(
-                        "invalid output timestamp, stale packet or discontinuity"
-                    )
-                rms = level(frame.astype(np.float32) / 32768)
+            if kind == "pcm":
+                frame, rms = row["frame"], row["rms"]
                 if rms >= AUDIBLE_RMS and self.first is None:
                     self.first = now
-                self.audio.append((now, us, turn, epoch, self.sent, frame, rms))
+                self.audio.append(
+                    (now, None, row["turn"], row["epoch"], self.sent, frame, rms)
+                )
                 self.received += len(frame)
                 continue
-            event = json.loads(message)
-            if event["session_id"] != self.session:
-                raise ValueError("session migration")
-            kind = event["type"]
-            event.update(
+            event = dict(
+                row,
+                type=kind,
                 client_s=now,
                 client_input_sample=self.sent,
                 client_output_sample=self.received,
             )
-            self.events.append(event)
+            self.wire.append(event)
             if kind == "tool_call":
                 name = event["name"]
                 self.schema[name].check(event["arguments"])
@@ -223,18 +207,67 @@ class Client:
                 )
                 self.calls.append(record)
                 self.jobs.append(asyncio.create_task(self.call(ws, event, record)))
-            elif kind == "audio.interrupted":
-                self.epoch = event["next_epoch"]
             elif kind in {"tool.received", "tool.applied"}:
                 rec = next(c for c in self.calls if c["id"] == event["id"])
                 rec[kind.split(".")[1] + "_s"] = now
             elif kind == "tool.invalid":
                 self.errors.append(event)
-            elif kind == "session.done":
+            elif kind == "released":
                 self.end = event
-                return
-            elif kind == "session.error":
-                raise RuntimeError(event["reason"])
+
+    def reconcile(self):
+        """Match wire IDs and packet counts to local worker evidence after drain."""
+        records = self.stream.records
+        if records.path is None:
+            self.events = self.wire
+            for unit in self.events:
+                if unit["type"] == "unit":
+                    unit["lag_ms"] = (
+                        unit["client_s"] - unit["input_sample"] / INPUT_RATE
+                    ) * 1000
+                    unit["miss"] = unit["lag_ms"] > 1000
+            return
+        self.events = records.rows
+        for unit in (e for e in self.wire if e["type"] == "unit"):
+            records.units[unit["index"]]["client_s"] = unit["client_s"]
+        by_id = {(r["type"], r["id"]): r for r in self.wire if "id" in r}
+        cuts = {r["epoch"]: r for r in self.wire if r["type"] == "audio.interrupted"}
+        cursor = 0
+        for event in self.events:
+            kind = event["type"]
+            if kind == "playout":
+                t, _, rid, epoch, sent, frame, rms = self.audio[cursor]
+                if (rid, epoch, len(frame)) != (
+                    event["response_id"],
+                    event["epoch"],
+                    event["samples"],
+                ):
+                    raise ValueError("Mismatched audio response or epoch")
+                self.audio[cursor] = (
+                    t,
+                    event["media_us"],
+                    event["turn"],
+                    epoch,
+                    sent,
+                    frame,
+                    rms,
+                )
+                cursor += 1
+            elif kind in {"tool_call", "tool.received", "tool.applied"}:
+                measured = by_id[kind, event["id"]]
+                if kind == "tool_call":
+                    if event["name"] != measured["name"]:
+                        raise ValueError("Mismatched function name")
+                    event["arguments"] = measured["arguments"]
+                event["client_s"] = measured["client_s"]
+            elif kind == "audio.interrupted":
+                cut = cuts[event["epoch"]]
+                if event["output_sample"] != cut["output_sample"]:
+                    raise ValueError("Mismatched cancellation cursor")
+                for field in ("client_s", "reason", "onset_sample"):
+                    event[field] = cut[field]
+        if cursor != len(self.audio):
+            raise ValueError("Missing worker playout records")
 
     async def replay(self, pcm):
         port = int(os.getenv("FL_DUPLEX_PORT", "8000"))
@@ -245,25 +278,9 @@ class Client:
             close_timeout=3,
             max_size=131072,
         ) as ws:
-            await ws.send(
-                json.dumps(
-                    dict(type="session.start", protocol=VERSION, tools=self.tools)
-                )
-            )
-            ready = json.loads(await asyncio.wait_for(ws.recv(), timeout=150))
-            if (
-                ready["type"] != "session.ready"
-                or ready.get("native_full_duplex") is not True
-            ):
-                raise RuntimeError(f"server did not accept duplex: {ready}")
-            if (ready["input_hz"], ready["output_hz"], ready["frame_ms"]) != (
-                16000,
-                24000,
-                20,
-            ):
-                raise ValueError("wrong media format")
-            self.events.append(ready)
-            self.session = ready["session_id"]
+            self.stream = RealtimeStream(ws)
+            await self.stream.configure(self.tools, video=False)
+            self.session = self.stream.key
             target = os.environ.pop("FL_DUPLEX_START", None)
             if target:
                 ahead = float(target) - time.monotonic()
@@ -277,6 +294,7 @@ class Client:
                 await asyncio.gather(tx, rx)
                 if self.jobs:
                     await asyncio.gather(*self.jobs)
+                self.reconcile()
                 if (
                     self.end["samples"] != len(pcm)
                     or self.end["output_samples"] != self.received
@@ -294,6 +312,7 @@ class Client:
                     f.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
 
         store_jsonl("events.jsonl", self.events)
+        store_jsonl("observations.jsonl", self.wire)
         store_jsonl(
             "input.clock.jsonl",
             (
@@ -421,7 +440,9 @@ class Client:
         ]
         stages = [e for e in self.events if e["type"] in ("unit", "tool.step")]
         timing = {
-            stage: summarize([e["ms"][stage] for e in stages if stage in e["ms"]])
+            stage: summarize(
+                [e["ms"][stage] for e in stages if stage in e.get("ms", {})]
+            )
             for stage in (
                 "encoder",
                 "thinker",
@@ -434,6 +455,11 @@ class Client:
         }
         return dict(
             session=self.session,
+            unit_clock="worker"
+            if self.stream
+            and getattr(self.stream, "records", None)
+            and self.stream.records.path
+            else "client",
             start_monotonic_s=self.started,
             input_samples=self.sent,
             output_samples=self.received,
@@ -481,7 +507,7 @@ def process_single(
         evaluated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
         asr="not_evaluated",
         transcript="",
-        transport="localhost WebSocket",
+        transport="OpenAI Realtime, Omni native sample clock",
         seed=SEED,
     )
     try:

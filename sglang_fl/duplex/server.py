@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-"""A bounded duplex WebSocket with independent capture, inference and playout."""
+"""Single Realtime listener and bounded, transport-independent duplex queues."""
 
 from __future__ import annotations
 
@@ -10,31 +10,28 @@ import asyncio
 import json
 import logging
 import secrets
+from http import HTTPStatus
 import signal
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from time import monotonic
-from urllib.parse import urlsplit
+
 
 import numpy as np
 
 from .protocol import (
     AUDIBLE_RMS,
-    FRAME_IN,
     FRAME_MS,
     FRAME_OUT,
     INPUT_RATE,
-    OUTPUT,
     OUTPUT_RATE,
     PATH,
-    VERSION,
     SpeechDetector,
     level,
-    unpack,
 )
-from .tools import registry, strict_json
+
 
 logger = logging.getLogger(__name__)
 
@@ -47,9 +44,10 @@ class ToolReply:
     received: float
 
 
-class Connection:
-    def __init__(self, ws, worker, key):
-        self.ws = ws
+class MediaLoop(ABC):
+    """Own the media clock, worker queue and independent playout task."""
+
+    def __init__(self, worker, key):
         self.worker = worker
         self.key = key
         self.origin = None
@@ -70,28 +68,18 @@ class Connection:
         self.settled = asyncio.Event()
         self.settled.set()
         self.results = []
-        self.seq = 0
         self.ended = False
-        self.cancel_requested = False
-        self.started = False
 
     def elapsed(self):
         return monotonic() - self.origin if self.origin is not None else 0.0
 
-    async def event(self, message_type, **fields):
-        self.seq += 1
-        payload = {
-            "type": message_type,
-            "session_id": self.key,
-            "event": self.seq,
-            "media_us": round(self.elapsed() * 1e6),
-            **fields,
-        }
-        await self.ws.send(
-            json.dumps(
-                payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-            )
-        )
+    @abstractmethod
+    async def event(self, kind, **fields):
+        """Publish a worker or clock transition to the Realtime session."""
+
+    @abstractmethod
+    async def send_audio(self, turn, epoch, chunk):
+        """Deliver one paced frame if its generation is still current."""
 
     async def cut(self, cause, onset=None):
         last = self.epoch
@@ -158,7 +146,7 @@ class Connection:
 
     async def accept_reply(self, cid, name, result):
         if self.pending.get(cid) != name or cid not in self.pending:
-            raise ValueError("invalid tool_result")
+            raise ValueError("unknown or mismatched function output")
         if not self.ended and self.input.full():
             raise BufferError("tool reply backlog")
         self.pending.pop(cid)
@@ -171,55 +159,6 @@ class Connection:
         if not self.pending:
             self.settled.set()
         await self.event("tool.received", id=cid, input_sample=self.samples)
-
-    async def receive(self):
-        data = np.empty(INPUT_RATE, dtype=np.float32)
-        size = 0
-        heard = 0
-        short = False
-        while True:
-            message = await asyncio.wait_for(self.ws.recv(), timeout=45)
-            if isinstance(message, bytes):
-                if self.ended or short:
-                    raise ValueError("unexpected input after final frame")
-                if self.origin is None:
-                    self.origin = monotonic()
-                frame = unpack(message, self.samples)
-                short = len(frame) < FRAME_IN
-                await self.detect(frame)
-                if self.speech.confirmed and self.speech.hot:
-                    heard += len(frame)
-                data[size : size + len(frame)] = frame
-                size += len(frame)
-                if size == len(data):
-                    self.queue(data, heard)
-                    size = 0
-                    data = np.empty_like(data)
-                    heard = 0
-                continue
-            if len(message.encode()) > 32768:
-                raise ValueError("oversized control event")
-            item = strict_json(message)
-            kind = item["type"]
-            if kind == "input.end" and not self.ended:
-                if not self.samples or item.get("samples") != self.samples:
-                    raise ValueError("wrong final sample count")
-                self.ended = True
-                if size:
-                    data[size:] = 0.0
-                    self.queue(data, heard)
-                await self.input.put(None)
-            elif kind == "tool_result":
-                await self.accept_reply(item["id"], item.get("name"), item["result"])
-            elif kind == "response.cancel" and not self.ended:
-                await self.cut("client")
-            elif kind == "session.cancel":
-                self.cancel_requested = True
-                self.abort.set()
-                self.cut_signal.set()
-                return
-            else:
-                raise ValueError("unexpected session event")
 
     async def relay(self, trace, epoch, abort):
         for ack in trace["accepted"]:
@@ -241,7 +180,7 @@ class Connection:
             item = await self.input.get()
             if item is None:
                 # The last 20 ms frame of an integral number of seconds may
-                # already be on the worker when input.end arrives. Drain once,
+                # already be on the worker when input ends. Drain once,
                 # independent of the final frame size. Receive stays live here.
                 if self.pending:
                     try:
@@ -315,9 +254,6 @@ class Connection:
             elif trace["voice_end"] and not abort.is_set():
                 await self.output.put((epoch, trace["turn"], b"", True))
 
-    async def send_audio(self, stamp, offset, turn, epoch, chunk):
-        await self.ws.send(OUTPUT.pack(round(stamp * 1e6), offset, turn, epoch) + chunk)
-
     async def play(self):
         due = 0.0
         last = None
@@ -366,9 +302,7 @@ class Connection:
                     self.speaking = True
                     self.last_audible = stamp
                 self.out_samples += len(frame)
-                await self.send_audio(
-                    stamp, self.out_samples - len(frame), turn, epoch, chunk
-                )
+                await self.send_audio(turn, epoch, chunk)
                 due = max(due, stamp - 0.003) + len(frame) / OUTPUT_RATE
             if epoch != self.epoch:
                 due = 0.0
@@ -381,113 +315,45 @@ class Connection:
                         "audio.done", turn=turn, epoch=epoch, samples=self.out_samples
                     )
 
-    async def open(self):
-        if self.ws.request.path != PATH:
-            raise ValueError("wrong WebSocket path")
-        hello = await asyncio.wait_for(self.ws.recv(), timeout=10)
-        if not isinstance(hello, str) or len(hello.encode()) > 32768:
-            raise ValueError("expected bounded session handshake")
-        request = strict_json(hello)
-        if request.get("type") != "session.start" or request.get("protocol") != VERSION:
-            raise ValueError("unsupported session handshake")
-        if set(request) - {"type", "protocol", "tools"}:
-            raise ValueError("unexpected session parameters")
-        functions = registry(request.get("tools", []))
-        info = await self.worker("start", self.key, functions)
-        self.started = True
-        await self.event(
-            "session.ready",
-            protocol=VERSION,
-            native_full_duplex=True,
-            input_hz=INPUT_RATE,
-            output_hz=OUTPUT_RATE,
-            pcm="s16le",
-            frame_ms=FRAME_MS,
-            unit_samples=INPUT_RATE,
-            **info,
-        )
 
-    async def run(self):
-        from websockets.exceptions import ConnectionClosed
-
-        tasks = []
-        try:
-            await self.open()
-            rx, compute, play = tasks = [
-                asyncio.create_task(coro())
-                for coro in (self.receive, self.infer, self.play)
-            ]
-            pending = set(tasks)
-            while pending:
-                done, pending = await asyncio.wait(
-                    pending, return_when=asyncio.FIRST_COMPLETED
-                )
-                for task in done:
-                    task.result()
-                if rx in done:
-                    return
-                if play in done:
-                    await compute
-                    rx.cancel()
-                    await asyncio.gather(rx, return_exceptions=True)
-                    state = await self.worker("stop", self.key)
-                    self.started = False
-                    await self.event(
-                        "session.done",
-                        samples=self.samples,
-                        output_samples=self.out_samples,
-                        epochs=self.epoch,
-                        unapplied=list(self.pending) + [k for k, _ in self.results],
-                        pool=state["pool"],
-                        active=state["active"],
-                        calls=[state[k]["calls"] for k in ("thinker", "talker")],
-                        peak_allocated=state["peak_allocated"],
-                    )
-                    return
-        except ConnectionClosed:
-            logger.info("peer disconnected session=%s", self.key)
-        except Exception as error:
-            logger.exception("failed session=%s", self.key)
-            try:
-                await self.event(
-                    "session.error", kind=type(error).__name__, reason=str(error)[:180]
-                )
-            except ConnectionClosed:
-                pass
-        finally:
-            self.abort.set()
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if self.started:
-                state = await self.worker("stop", self.key)
-                # Only acknowledge cancellation after releasing both KV rows.
-                if self.cancel_requested:
-                    with suppress(ConnectionClosed):
-                        await self.event(
-                            "session.cancelled",
-                            samples=self.samples,
-                            output_samples=self.out_samples,
-                            pool=state["pool"],
-                            active=state["active"],
-                        )
+def check_path(connection, request):
+    # Reject other targets before the HTTP upgrade, slot allocation or input.
+    if request.path.partition("?")[0] != PATH:
+        return connection.respond(HTTPStatus.NOT_FOUND, "Not found\n")
+    return None
 
 
 async def serve_connection(ws, worker, *, model, vision=False, **options):
-    key = secrets.token_hex(12)
-    if urlsplit(ws.request.path).path == "/v1/realtime":
-        from .realtime import RealtimeConnection
+    from .realtime import RealtimeConnection
 
-        connection = RealtimeConnection(
-            ws, worker, key, model=model, vision=vision, **options
-        )
-    else:
-        connection = Connection(ws, worker, key, **options)
-    await connection.run()
+    if ws.request.path.partition("?")[0] != PATH:
+        await ws.close(code=1008, reason="Unknown endpoint")
+        return
+    session = RealtimeConnection(
+        ws, worker, secrets.token_hex(12), model=model, vision=vision, **options
+    )
+    await session.run()
+
+
+def listener(handler, host, port):
+    from websockets.asyncio.server import serve
+    from .realtime_media import MAX_MESSAGE
+
+    return serve(
+        handler,
+        host,
+        port,
+        process_request=check_path,
+        compression=None,
+        max_size=MAX_MESSAGE,
+        max_queue=16,
+        write_limit=32768,
+        origins=[None],
+        close_timeout=3,
+    )
 
 
 async def _main(opts, facts, executor):
-    from websockets.asyncio.server import serve as listen
     from .engine import Engine
 
     loop = asyncio.get_running_loop()
@@ -499,36 +365,22 @@ async def _main(opts, facts, executor):
     async def worker(operation, *args):
         return await loop.run_in_executor(executor, getattr(engine, operation), *args)
 
-    from .realtime_media import MAX_MESSAGE
+    model = opts.served_model_name or opts.model_path.name
 
     async def connect(ws):
         await serve_connection(
             ws,
             worker,
-            model=opts.served_model_name or opts.model_path.name,
+            model=model,
+            trace_dir=opts.trace_dir,
             vision=getattr(engine, "vision", None) is not None,
         )
 
     try:
-        async with listen(
-            connect,
-            opts.host,
-            opts.port,
-            compression=None,
-            max_size=MAX_MESSAGE,
-            max_queue=16,
-            write_limit=32768,
-            origins=[None],
-            close_timeout=3,
-        ):
+        async with listener(connect, opts.host, opts.port):
             status = await worker("status")
-            status.update(
-                protocol=VERSION,
-                native_full_duplex=True,
-                path=PATH,
-                realtime_path="/v1/realtime",
-            )
-            logger.info("FL duplex ready %s", status)
+            status.update(native_full_duplex=True, path=PATH, model=model)
+            logger.info("Realtime ready %s", status)
             if opts.report:
                 tmp = opts.report.with_suffix(".partial")
                 tmp.write_text(

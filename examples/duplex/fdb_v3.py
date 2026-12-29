@@ -74,7 +74,8 @@ def stage(src, work, collection, limit=None):
             )
         )
     )
-    shutil.copyfile(HERE / "fl_provider.py", code / "fl_provider.py")
+    for adapter in ("fl_provider.py", "bench_realtime.py"):
+        shutil.copyfile(HERE / adapter, code / adapter)
     data = work / "results"
     cases = selected(release, collection, limit)
     for case in cases:
@@ -110,8 +111,9 @@ def resume(src, work, collection, limit):
                 raise ValueError("staged driver changed")
         else:
             checked(code / name, digest)
-    if (code / "fl_provider.py").read_bytes() != (HERE / "fl_provider.py").read_bytes():
-        raise ValueError("local adapter changed")
+    for adapter in ("fl_provider.py", "bench_realtime.py"):
+        if (code / adapter).read_bytes() != (HERE / adapter).read_bytes():
+            raise ValueError("local adapter changed")
     done = []
     for i, case in enumerate(order):
         folder = data / case

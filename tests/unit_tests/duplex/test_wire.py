@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 
 import numpy as np
 import pytest
 
-from sglang_fl.duplex.protocol import FRAME_IN, INPUT, OUTPUT, SpeechDetector, unpack
-from sglang_fl.duplex.server import Connection
+from sglang_fl.duplex.protocol import FRAME_IN, SpeechDetector
+from sglang_fl.duplex.realtime import RealtimeConnection
+from sglang_fl.duplex.realtime_media import Microphone, validate_clock, InvalidEvent
 from sglang_fl.duplex.tools import (
     Interceptor,
     parse_action,
@@ -80,11 +82,12 @@ def test_speech_excludes_fragmented_actions():
 
 
 def test_input_clock_and_vad():
-    packet = INPUT.pack(0) + np.full(FRAME_IN, 1000, dtype="<i2").tobytes()
-    loud = unpack(packet, 0)
-    for broken in [packet[:8], packet[:-1], packet + b"00", INPUT.pack(1) + packet[8:]]:
-        with pytest.raises(ValueError):
-            unpack(broken, 0)
+    pcm = np.full(FRAME_IN, 1000, dtype="<i2").tobytes()
+    [loud] = Microphone(16000).frames(pcm)
+    validate_clock({"seq": 1, "t_start_ms": 20}, 1, 20)
+    for meta in ({"seq": 0}, {"seq": 1, "t_start_ms": 20.1}, {"seq": True}):
+        with pytest.raises(InvalidEvent):
+            validate_clock(meta, 1, 20)
     vad = SpeechDetector()
     ev = []
     for i, x in enumerate([0] * 32 + [1] * 8 + [0] * 18 + [1] * 6):
@@ -105,13 +108,14 @@ def test_interruption_disposes_queued_and_inflight_frames():
             self.ready = asyncio.Event()
 
         async def send(self, data):
-            self.sent.append(data)
-            if isinstance(data, bytes):
+            self.sent.append(strict_json(data))
+            if self.sent[-1]["type"] == "response.output_audio.delta":
                 self.ready.set()
 
     async def check():
         sock = Socket()
-        conn = Connection(sock, None, "wire")
+        conn = RealtimeConnection(sock, None, "wire", model="test")
+        conn.origin = asyncio.get_running_loop().time()
         packet = np.full(480 * 8, 3000, dtype="<i2").tobytes()
         conn.output.put_nowait((0, 1, packet, False))
         conn.output.put_nowait((0, 1, packet, False))
@@ -123,10 +127,11 @@ def test_interruption_disposes_queued_and_inflight_frames():
         conn.output.put_nowait(None)
         await asyncio.wait_for(task, 2)
         assert original.is_set() and not conn.abort.is_set()
-        packets = [OUTPUT.unpack_from(p)[1:] for p in sock.sent if isinstance(p, bytes)]
-        assert packets == [(0, 1, 0), (480, 2, 1)]
-        events = [strict_json(p) for p in sock.sent if isinstance(p, str)]
-        assert events[0]["queued_samples"] == 480 * 8
-        assert events[1]["samples"] == 480 * 7
+        packets = [e for e in sock.sent if e["type"] == "response.output_audio.delta"]
+        assert [base64.b64decode(e["delta"]) for e in packets] == [packet[:960]] * 2
+        done = [e["response"] for e in sock.sent if e["type"] == "response.done"]
+        assert [d["status"] for d in done] == ["cancelled", "completed"]
+        assert [p["response_id"] for p in packets] == [d["id"] for d in done]
+        assert done[0]["id"] != done[1]["id"] and conn.out_samples == 960
 
     asyncio.run(check())

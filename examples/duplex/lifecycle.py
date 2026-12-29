@@ -17,66 +17,84 @@ from websockets.asyncio.client import connect
 
 from fdb_v3 import MANIFEST, checked
 from fl_provider import input_pcm
-from sglang_fl.duplex.protocol import FRAME_IN, INPUT, INPUT_RATE, PATH, VERSION
+from bench_realtime import RealtimeStream
+from sglang_fl.duplex.protocol import FRAME_IN, INPUT_RATE, PATH
 
 
 async def one(uri, pcm, mode, pool):
     async with connect(uri, compression=None, proxy=None, close_timeout=3) as ws:
-        await ws.send(json.dumps(dict(type="session.start", protocol=VERSION)))
-        hello = json.loads(await asyncio.wait_for(ws.recv(), 15))
-        if hello["type"] != "session.ready" or not hello.get("native_full_duplex"):
-            raise RuntimeError(hello)
-        key = hello["session_id"]
+        stream = RealtimeStream(ws)
+        await stream.configure(timeout=25)
+        if stream.records.path is None:
+            raise ValueError(
+                "Set FL_DUPLEX_TRACE_DIR on both sides for KV verification"
+            )
         started = monotonic()
-        for start in range(0, len(pcm), FRAME_IN):
-            await asyncio.sleep(max(0, started + start / INPUT_RATE - monotonic()))
-            await ws.send(INPUT.pack(start) + pcm[start : start + FRAME_IN].tobytes())
-        await asyncio.sleep(max(0, started + len(pcm) / INPUT_RATE - monotonic()))
+
+        async def capture():
+            for start in range(0, len(pcm), FRAME_IN):
+                await asyncio.sleep(max(0, started + start / INPUT_RATE - monotonic()))
+                await stream.append(pcm[start : start + FRAME_IN])
+            await asyncio.sleep(max(0, started + len(pcm) / INPUT_RATE - monotonic()))
+            if mode == "disconnect":
+                await ws.close()
+            elif mode == "cancel":
+                # Abort the whole session even if the model is only listening.
+                await stream.stop()
+            else:
+                await stream.finish()
+
+        async def observe():
+            if mode == "disconnect":
+                async for _ in ws:
+                    pass
+                return None
+            async for kind, row in stream.observations():
+                if kind == "released":
+                    return row
+
+        tasks = [asyncio.create_task(fn()) for fn in (capture, observe)]
+        try:
+            _, released = await asyncio.wait_for(
+                asyncio.gather(*tasks), len(pcm) / INPUT_RATE + 30
+            )
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         if mode == "disconnect":
-            await ws.close()
-            return dict(session=key, mode=mode, samples=len(pcm), closed=True)
-        if mode == "cancel":
-            await ws.send(json.dumps(dict(type="response.cancel")))
-            await ws.send(json.dumps(dict(type="session.cancel")))
-        else:
-            await ws.send(json.dumps(dict(type="input.end", samples=len(pcm))))
-        events = []
-        while True:
-            data = await asyncio.wait_for(ws.recv(), 10)
-            if not isinstance(data, str):
-                raise AssertionError("unexpected audio in initial listen-only window")
-            e = json.loads(data)
-            if e["session_id"] != key:
-                raise AssertionError("session mismatch")
-            events.append(e["type"])
-            if e["type"] == "session.error":
-                raise RuntimeError(e)
-            if e["type"] in ("session.done", "session.cancelled"):
-                if e["active"] or e["pool"] != pool or e["samples"] != len(pcm):
-                    raise AssertionError(f"incorrect final state {e}")
-                if mode == "cancel":
-                    if (
-                        e["type"] != "session.cancelled"
-                        or "audio.interrupted" not in events
-                    ):
-                        raise AssertionError("cancellation not acknowledged")
-                elif (
-                    e["type"] != "session.done"
-                    or events.count("unit") != (len(pcm) + INPUT_RATE - 1) // INPUT_RATE
+            # Socket close precedes asynchronous worker cleanup.
+            deadline = monotonic() + 10
+            while True:
+                stream.records.read()
+                if (
+                    stream.records.rows
+                    and stream.records.rows[-1]["type"] == "released"
                 ):
-                    raise AssertionError("wrong input unit count")
-                return dict(
-                    mode=mode,
-                    session=key,
-                    samples=len(pcm),
-                    events=events,
-                    pool=e["pool"],
-                )
+                    break
+                if monotonic() > deadline:
+                    raise TimeoutError("worker failed to release disconnected session")
+                await asyncio.sleep(0.02)
+            released = stream.records.released()
+        if released["active"] or released["pool"] != pool or released["unapplied"]:
+            raise AssertionError("KV reservations or function outputs leaked")
+        return dict(
+            mode=mode,
+            session=stream.key,
+            samples=stream.sent,
+            consumed=released["samples"],
+            output_samples=released["output_samples"],
+            units=stream.units,
+            drained=stream.drained,
+            pool=released["pool"],
+        )
 
 
 async def run(opts):
     src = opts.src
     ready = json.loads(opts.ready.read_text())
+    if ready["path"] != PATH or not ready["native_full_duplex"]:
+        raise ValueError("Expected the Realtime native endpoint")
     release = json.loads(checked(src / "release.json", MANIFEST).read_text())
     case = release["pilot"][0]
     pcm = input_pcm(
@@ -91,9 +109,6 @@ async def run(opts):
         ("partial", 16073),
     ):
         checks.append(await one(uri, pcm[:n], mode, ready["pool"]))
-        if mode == "disconnect":
-            # Allow one native unit for an unacknowledged transport-level close.
-            await asyncio.sleep(1)
     if len({x["session"] for x in checks}) != len(checks):
         raise AssertionError("session ID reused")
     report = dict(scored_as_fdb_v3=False, source=case, checks=checks)

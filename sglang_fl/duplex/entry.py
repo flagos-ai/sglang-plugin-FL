@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 from pathlib import Path
 
 
@@ -57,7 +58,15 @@ def _run(request):
         help="Use native reference tokens in the paired decoder diagnostic",
     )
     parser.add_argument("--report", type=Path, help="Write a JSON diagnostic report")
+    parser.add_argument(
+        "--trace-dir",
+        type=Path,
+        default=os.environ.get("FL_DUPLEX_TRACE_DIR"),
+        help="Optional private directory for local benchmark timings and token IDs",
+    )
     opts = parser.parse_args(request.argv)
+    if opts.trace_dir is not None and not opts.trace_dir.is_dir():
+        parser.error("--trace-dir must be an existing directory")
     if not 1.0 <= opts.followup_min_odds <= 10000:
         parser.error("--followup-min-odds must be in [1, 10000]")
     if not 0 <= opts.tool_idle_units <= 30:

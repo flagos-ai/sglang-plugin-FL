@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from contextlib import suppress
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
@@ -26,15 +27,22 @@ from .realtime_media import (
     validate_clock,
 )
 from .realtime_output import Output, uid
-from .server import Connection
+from .server import MediaLoop
+from .metrics import SessionMetrics
 from .tools import response_tokens, strict_json
 
 logger = logging.getLogger(__name__)
 
 
-class RealtimeConnection(Connection):
-    def __init__(self, ws, worker, key, *, model, vision=False, **kwargs):
-        super().__init__(ws, worker, key, **kwargs)
+class RealtimeConnection(MediaLoop):
+    def __init__(
+        self, ws, worker, key, *, model, vision=False, trace_dir=None, **kwargs
+    ):
+        super().__init__(worker, key, **kwargs)
+        self.ws = ws
+        self.started = self.cancel_requested = False
+        self.trace_dir = trace_dir
+        self.metrics = None
         self.model = model
         self.omni = vision
         self.settings = Settings.parse({"type": "realtime"}, model)
@@ -100,7 +108,7 @@ class RealtimeConnection(Connection):
         else:
             settings = Settings.parse(session, self.model)
             try:
-                await self.worker(
+                info = await self.worker(
                     "start",
                     self.key,
                     settings.registry,
@@ -111,6 +119,11 @@ class RealtimeConnection(Connection):
                     "No free session slots", code="admission_rejected"
                 ) from e
             self.started = True
+            if self.trace_dir is not None:
+                self.metrics = SessionMetrics(self.trace_dir, self.key)
+                self.metrics.write(
+                    0, "admitted", native_full_duplex=True, seed=info.get("seed")
+                )
             self.settings = settings
             self.project.native = settings.omni
             # The native Omni profile grants client cancel but no automatic
@@ -417,7 +430,7 @@ class RealtimeConnection(Connection):
         )
 
     async def drained(self):
-        # Connection.run has already finished playout and released both KV rows.
+        # Playout has finished and both KV reservations have been released.
         await self.project.finish_all()
         consumed = self.accepted - self.discarded
         logger.info(
@@ -448,15 +461,28 @@ class RealtimeConnection(Connection):
                 ref=self.event_id,
             )
 
-    async def send_audio(self, stamp, offset, turn, epoch, chunk):
+    async def send_audio(self, turn, epoch, chunk):
         async with self.lock:
             if epoch == self.epoch:
                 await self.project.audio((epoch, turn), chunk)
+                if self.metrics:
+                    response = self.project.turns[(epoch, turn)]
+                    self.metrics.write(
+                        self.elapsed(),
+                        "playout",
+                        turn=turn,
+                        epoch=epoch,
+                        response_id=response.id,
+                        seq=response.chunks - 1,
+                        samples=len(chunk) // 2,
+                    )
 
     async def event(self, message_type, **data):
         # Output fragments for one transition stay contiguous across the three
         # independent receive, inference and paced playout tasks.
         async with self.lock:
+            if self.metrics and message_type != "tool_call":
+                self.metrics.write(self.elapsed(), message_type, **data)
             await self.project_event(message_type, data)
 
     async def project_event(self, kind, d):
@@ -512,6 +538,8 @@ class RealtimeConnection(Connection):
                 return
             wire = uid("call")
             self.calls[wire] = cid
+            if self.metrics:
+                self.metrics.write(self.elapsed(), kind, call_id=wire, **d)
             await self.project.call(wire, d["name"], d["arguments"])
         elif kind == "tool.received":
             await self.project.conversation(self.replies[d["id"]], "added")
@@ -536,29 +564,84 @@ class RealtimeConnection(Connection):
                 if kind == "tool.invalid"
                 else "function_output_timeout",
             )
-        elif kind == "session.done":
-            logger.info(
-                "Realtime stop session=%s active=%s pool=%s",
-                self.key,
-                d["active"],
-                d["pool"],
+
+    async def release(self):
+        if not self.started:
+            return
+        self.started = False
+        state = await self.worker("stop", self.key)
+        logger.info(
+            "Realtime stop session=%s active=%s pool=%s",
+            self.key,
+            state["active"],
+            state["pool"],
+        )
+        if self.metrics:
+            self.metrics.write(
+                self.elapsed(),
+                "released",
+                samples=self.samples,
+                output_samples=self.out_samples,
+                epochs=self.epoch,
+                unapplied=list(self.calls)
+                + [r["call_id"] for r in self.replies.values()],
+                pool=state["pool"],
+                active=state["active"],
+                calls=[state[k]["calls"] for k in ("thinker", "talker")],
+                peak_allocated=state["peak_allocated"],
             )
-            await self.drained()
-        elif kind == "session.cancelled":
-            logger.info(
-                "Realtime cancelled session=%s active=%s pool=%s",
-                self.key,
-                d["active"],
-                d["pool"],
-            )
-            await self.closed()
-        elif kind == "session.error":
-            if d["kind"] == "InvalidEvent":
-                await self.error(d["reason"], "model_not_found", "model")
-                return
-            await self.error(
-                "Session failed: " + d["kind"],
-                "server_error",
-                fatal=True,
-                ref=self.event_id,
-            )
+
+    async def run(self):
+        from websockets.exceptions import ConnectionClosed
+
+        tasks = []
+        try:
+            await self.open()
+            rx, compute, play = tasks = [
+                asyncio.create_task(coro())
+                for coro in (self.receive, self.infer, self.play)
+            ]
+            pending = set(tasks)
+            while pending:
+                done, pending = await asyncio.wait(
+                    pending, return_when=asyncio.FIRST_COMPLETED
+                )
+                for task in done:
+                    task.result()
+                if rx in done:
+                    return
+                if play in done:
+                    await compute
+                    rx.cancel()
+                    await asyncio.gather(rx, return_exceptions=True)
+                    await self.release()
+                    await self.drained()
+                    return
+        except ConnectionClosed:
+            logger.info("peer disconnected session=%s", self.key)
+        except InvalidEvent as exc:
+            with suppress(ConnectionClosed):
+                await self.error(str(exc), exc.code, exc.param, ref=self.event_id)
+        except Exception as exc:
+            logger.exception("failed session=%s", self.key)
+            with suppress(ConnectionClosed):
+                await self.error(
+                    "Session failed: " + type(exc).__name__,
+                    "server_error",
+                    fatal=True,
+                    ref=self.event_id,
+                )
+        finally:
+            self.abort.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                if self.started:
+                    await self.release()
+                    if self.cancel_requested:
+                        with suppress(ConnectionClosed):
+                            await self.closed()
+            finally:
+                if self.metrics:
+                    self.metrics.close()
