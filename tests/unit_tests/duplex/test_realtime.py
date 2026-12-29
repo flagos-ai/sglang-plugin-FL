@@ -676,3 +676,89 @@ def test_receive_timeout_releases_session():
     ]
     assert ws.events[-1]["error"]["type"] == "server_error"
     assert worker.stopped == [worker.started[0][0]]
+
+
+@pytest.mark.parametrize("weather", [False, True])
+def test_example_wav_roundtrip(tmp_path, monkeypatch, weather):
+    from argparse import Namespace
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    pytest.importorskip("openai", minversion="2.8")
+    import soundfile as sf
+
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[3] / "examples/duplex")
+    )
+    import realtime_client
+
+    class Demo(Worker):
+        async def __call__(self, operation, key, *args):
+            result = await super().__call__(operation, key, *args)
+            if operation == "step":
+                for action in result[0]["actions"]:
+                    action["name"] = "get_weather"
+            return result
+
+    async def check():
+        worker = Demo()
+        source = tmp_path / "in.wav"
+        target = tmp_path / "out.wav"
+        sf.write(source, np.zeros(44100, dtype=np.int16), 44100)
+        async with server(worker) as url:
+            results = await realtime_client.run(
+                Namespace(
+                    wav=source,
+                    output=target,
+                    model="test",
+                    mock_weather=weather,
+                    port=urlsplit(url).port,
+                    tail=1,
+                )
+            )
+        pcm, hz = sf.read(target, dtype="int16")
+        assert hz == 24000 and pcm.tobytes() == worker.audio * (1 if weather else 2)
+        assert worker.tools is weather
+        if weather:
+            assert worker.applied == [
+                ("call-1", {"city": "Paris", "temperature_c": 18, "source": "mock"})
+            ]
+            assert len(results) == 1 and next(iter(results.values()))["applied"]
+        else:
+            assert not worker.replied and not results
+
+    asyncio.run(check())
+
+
+def test_omni_reference_transport(tmp_path, monkeypatch):
+    """Run the reference recorder and oracle against the real WS transport."""
+    import os
+
+    root = os.environ.get("FL_OMNI_DUPLEX_ROOT")
+    if not root:
+        pytest.skip("Set FL_OMNI_DUPLEX_ROOT to the pinned Omni source directory")
+    monkeypatch.syspath_prepend(root)
+    from benchmarks.duplex.client import run_session
+    from benchmarks.duplex.oracle import evaluate_trace
+
+    async def check():
+        worker = Worker()
+        profile = "minicpmo-native-pr2377"
+        trace = tmp_path / "omni.jsonl"
+        async with server(worker) as url:
+            await run_session(
+                url + "/realtime",
+                bytes(2 * (2 * 16000 + 157)),
+                trace_path=trace,
+                profile=profile,
+                timeout_s=12,
+            )
+        result = evaluate_trace(
+            [json.loads(line) for line in trace.read_text().splitlines()],
+            profile=profile,
+        )
+        assert result["status"] == "pass" and not result["violations"], result
+        assert result["coverage"]["input_output_overlap"]
+        assert len(worker.steps) == 3 and worker.stopped == [worker.started[0][0]]
+
+    asyncio.run(check())

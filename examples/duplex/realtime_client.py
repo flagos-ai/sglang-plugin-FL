@@ -11,6 +11,7 @@ import asyncio
 import base64
 import json
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -55,7 +56,7 @@ def microphone(path, tail):
     return np.pad(pcm, (0, (-len(pcm)) % RATE + tail * RATE))
 
 
-async def receive(ws, output):
+async def receive(ws, output, weather_enabled, results):
     async for event in ws:
         if event.type == "response.output_audio.delta":
             pcm = base64.b64decode(event.delta, validate=True)
@@ -63,7 +64,10 @@ async def receive(ws, output):
         elif event.type == "response.output_audio_transcript.delta":
             print(event.delta, end="", flush=True)
         elif event.type == "response.function_call_arguments.done":
+            if not weather_enabled or event.call_id in results:
+                raise ValueError("Unsolicited or duplicate function call")
             result = mock_weather(event.name, event.arguments)
+            results[event.call_id] = {"result": result, "applied": False}
             print(f"\n{event.name} {event.call_id} -> {result}")
             await ws.conversation.item.create(
                 item={
@@ -72,13 +76,29 @@ async def receive(ws, output):
                     "output": json.dumps(result, ensure_ascii=False),
                 }
             )
+        elif (
+            event.type == "conversation.item.done"
+            and event.item.type == "function_call_output"
+        ):
+            results[event.item.call_id]["applied"] = True
+            print(f"\nApplied {event.item.call_id}", flush=True)
         elif event.type == "error":
+            if weather_enabled and event.error.code == "invalid_function_call":
+                # The worker rejected the model proposal before dispatch. Keep
+                # the microphone running and report this separately from calls.
+                print(
+                    f"\nNo function dispatched: {event.error.message}", file=sys.stderr
+                )
+                continue
             raise RuntimeError(event.error.message)
     raise ConnectionError("Server closed during input")
 
 
 async def run(args):
+    if args.tail < 0:
+        raise ValueError("Trailing silence must be nonnegative")
     pcm = microphone(args.wav, args.tail)
+    results = {}
     async with (
         AsyncOpenAI(
             api_key="local-only",
@@ -101,7 +121,7 @@ async def run(args):
                     },
                     "output": {"format": {"type": "audio/pcm", "rate": RATE}},
                 },
-                "tools": [WEATHER],
+                "tools": [WEATHER] if args.mock_weather else [],
                 "tool_choice": "auto",
             }
         )
@@ -116,7 +136,7 @@ async def run(args):
             subtype="PCM_16",
             format="WAV",
         ) as output:
-            task = asyncio.create_task(receive(ws, output))
+            task = asyncio.create_task(receive(ws, output, args.mock_weather, results))
             clock = asyncio.get_running_loop().time
             start = clock()
             try:
@@ -135,6 +155,9 @@ async def run(args):
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+    if any(not entry["applied"] for entry in results.values()):
+        raise RuntimeError("Function reply still pending at close. Increase --tail.")
+    return results
 
 
 if __name__ == "__main__":
@@ -143,6 +166,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--model", default="MiniCPM-o-4_5")
     parser.add_argument("--port", type=int, default=8112)
+    parser.add_argument(
+        "--mock-weather",
+        action="store_true",
+        help="Expose the in-process weather mock for a weather question",
+    )
     parser.add_argument(
         "--tail", type=int, default=10, help="Seconds of silence sent after the WAV"
     )

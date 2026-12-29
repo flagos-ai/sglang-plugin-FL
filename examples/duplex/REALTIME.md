@@ -15,11 +15,16 @@ In a client environment with Python 3.10+ and libsndfile, run
 ```bash
 python -m pip install 'openai>=2.8,<3' 'websockets>=15,<18' numpy scipy 'soundfile>=0.12'
 python examples/duplex/realtime_client.py question.wav reply.wav --tail 10
+python examples/duplex/realtime_client.py weather-question.wav weather-reply.wav --mock-weather
 ```
 
 The [example](realtime_client.py) uses `AsyncOpenAI.realtime.connect`.
 It streams a local recording in 20 ms packets while a second task writes
-assistant audio and answers weather calls. The output file must be new.
+assistant audio. By default no tools are advertised. Use `--mock-weather`
+with a recording that asks about the weather in a city. The example
+reports rejected proposals without dispatching them. For valid calls it
+logs the returned mock result and waits for its application to the model.
+The output file must be new.
 It contains assistant audio only, with gaps between responses removed.
 The example keeps sending silence for ten seconds, then disconnects.
 Increase `--tail` for a longer response. A socket close can cut off playout.
@@ -118,3 +123,17 @@ an `error` event. Supply an `event_id` to correlate an error with its
 request. Treat `admission_rejected` as a failed admission. On
 `buffer_overflow` retry only the rejected packet, in order. Persisting
 overload indicates that the server cannot keep up with the input clock.
+
+## Replaying the transport checks
+
+The WebSocket tests use a deterministic worker and run without weights.
+To include the unmodified SGLang-Omni recorder and oracle, point
+`FL_OMNI_DUPLEX_ROOT` at a local checkout of
+`3fb19979872df69b4e1f6bda8cdd3245bc2e469d`. The test imports the
+benchmark client only. The server has no Omni runtime dependency.
+Use the `duplex` and `duplex-test` dependencies from this project.
+
+```bash
+FL_OMNI_DUPLEX_ROOT=/path/to/sglang-omni \
+  python -m pytest -q tests/unit_tests/duplex/test_realtime.py -rs
+```
