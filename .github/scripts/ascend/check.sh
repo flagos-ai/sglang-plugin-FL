@@ -117,7 +117,9 @@ fi
 # ---------------------------------------------------------------------------
 echo "--- Pinned runtime and torch_npu probe ---"
 verify_rc=0
-python3 .github/scripts/ascend/verify_environment.py \
+# Before installation, the plugin and its version pins belong to the image.
+# setup.sh verifies the checkout with its own pins after the editable install.
+python3 /usr/local/bin/verify-sglang-fl-ascend \
   --require-ci \
   --require-npu \
   --min-npus 4 || verify_rc=$?
