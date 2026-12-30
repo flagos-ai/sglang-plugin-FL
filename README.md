@@ -388,6 +388,18 @@ SGLANG_FL_CONFIG=./my_config.yaml SGLANG_FL_PREFER=reference \
     --port 30000 --disable-piecewise-cuda-graph
 ```
 
+### Optional C588 MLA prefill
+
+In an editable checkout with the MACA toolchain and mcBLAS, build on the target C588 before starting the server.
+
+```bash
+bash sglang_fl/dispatch/backends/vendor/metax/patches/build_c588_mla.sh
+python -m pytest -q tests/unit_tests/dispatch/test_c588_mla.py
+export SGLANG_FL_METAX_C588_MLA=1
+```
+
+This opt-in path handles one causal BF16 extension of 1024 tokens with 8 query heads, one KV head, Q/K width 576, V width 512 and page size 1. The cached prefix must be a multiple of 1024 from 1024 to 7168. The 8192-token case needs about 282 MiB of temporary storage per rank. Unsupported calls, graph capture and missing libraries use the existing backend. Unset the variable to disable the path. Rebuild and rerun the equality tests after changing the MACA or mcBLAS version.
+
 ## Debugging & Diagnostics
 
 ### Dispatch Log

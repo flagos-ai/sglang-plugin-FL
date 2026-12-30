@@ -299,6 +299,24 @@ def test_ci_mounts_host_models_and_driver_read_only() -> None:
     assert "/var/queue_schedule:/var/queue_schedule:ro" not in volumes
 
 
+def test_ascend_verifier_matches_the_installed_plugin() -> None:
+    image_verifier = "/usr/local/bin/verify-sglang-fl-ascend"
+    for recipe in (_DOCKERFILE, _CANN921_DOCKERFILE):
+        assert f"COPY .github/scripts/ascend/verify_environment.py {image_verifier}" in (
+            recipe.read_text(encoding="utf-8")
+        )
+    check = _ASCEND_CHECK.read_text(encoding="utf-8")
+    setup = _ASCEND_CHECK.with_name("setup.sh").read_text(encoding="utf-8")
+    assert f"python3 {image_verifier}" in check
+    assert setup.index("pip install") < setup.index(
+        "python3 .github/scripts/ascend/verify_environment.py"
+    )
+    assert "--plugin-root" in setup
+    for script in (check, setup):
+        assert "--require-ci" in script and "--require-npu" in script
+        assert "--min-npus 4" in script
+
+
 def test_ascend_check_ignores_empty_npu_smi_stub() -> None:
     script = _ASCEND_CHECK.read_text(encoding="utf-8")
 
