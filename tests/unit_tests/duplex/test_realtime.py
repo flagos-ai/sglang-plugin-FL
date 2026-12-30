@@ -907,3 +907,92 @@ def test_local_adapter_joins_realtime_calls(bench_path, monkeypatch, traced):
                 )
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("count", [5, 60])
+def test_visual_stack_receives_all_frames_in_one_audio_unit(count):
+    from sglang_fl.duplex.frame_stack import FrameStack
+
+    async def check():
+        worker = Worker()
+        async with (
+            server(worker, vision=True) as url,
+            connect(url + "/realtime", proxy=None) as ws,
+        ):
+            await through(ws, "session.created")
+            for bad in (0, 61, True, "5"):
+                await expect_error(
+                    ws,
+                    "session.update",
+                    session={"sglang": {"interaction": "native", "stack_frames": bad}},
+                )
+            assert not worker.started
+            await send(
+                ws,
+                "session.update",
+                session={
+                    "sglang": {"interaction": "native", "stack_frames": count},
+                    "audio": {
+                        "input": {"format": {"type": "audio/pcm", "rate": 16000}}
+                    },
+                },
+            )
+            cfg = (await through(ws, "session.updated"))[-1]["session"]["sglang"]
+            assert cfg["stack_frames"] == count
+            assert cfg["granted"]["input_image_format"]["max_frames_per_unit"] == count
+            assert cfg["granted"]["input_image_format"]["max_stack_frames"] == 60
+            for i in range(count):
+                await send(
+                    ws,
+                    "sglang.input_image.append",
+                    image=image((i * 4, 120, 7)),
+                    sglang={"t_ms": i * 1000 / count},
+                )
+                assert (await through(ws, "sglang.input_image.accepted"))[-1][
+                    "unit_id"
+                ] == "unit_0"
+            await expect_error(
+                ws,
+                "sglang.input_image.append",
+                image=image("blue"),
+                sglang={"t_ms": 999},
+            )
+            await send(
+                ws,
+                "input_audio_buffer.append",
+                audio=audio(16000),
+                sglang={"seq": 0, "t_start_ms": 0},
+            )
+            await through(ws, "sglang.unit.done")
+            frame = worker.steps[-1][-1]
+            assert isinstance(frame, FrameStack)
+            assert frame.count == count and len(frame.images) == 2
+            assert frame.images[0][0, 0].tolist() == [0, 120, 7]
+            tail = frame.images[1]
+            for i in range(1, count):
+                assert np.any(np.all(tail == [i * 4, 120, 7], axis=-1))
+            await send(
+                ws,
+                "input_audio_buffer.append",
+                audio=audio(16000),
+                sglang={"seq": 1, "t_start_ms": 1000},
+            )
+            await through(ws, "sglang.unit.done")
+            assert worker.steps[-1][-1] is None
+
+    asyncio.run(check())
+
+
+def test_audio_only_rejects_extended_visual_stack():
+    async def check():
+        worker = Worker()
+        async with server(worker) as url, connect(url + "/realtime", proxy=None) as ws:
+            await through(ws, "session.created")
+            await expect_error(
+                ws,
+                "session.update",
+                session={"sglang": {"interaction": "native", "stack_frames": 5}},
+            )
+            assert not worker.started
+
+    asyncio.run(check())

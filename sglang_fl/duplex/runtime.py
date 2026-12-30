@@ -95,6 +95,8 @@ def _probe(opts, facts):
     from .checkpoint import Checkpoint
 
     checkpoint = Checkpoint(opts.model_path)
+    if checkpoint.slotted and not facts["is_cuda"]:
+        raise ValueError("MiniCPM-o 5.5 full-duplex currently requires CUDA")
     if opts.probe == "audio":
         from .audio import verify_audio
 

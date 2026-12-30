@@ -31,6 +31,7 @@ from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from .condition import SpeechCondition
 from .graph import duplex_graphs
+from .input_pools import private_inputs, verify_input_isolation
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +86,13 @@ class Decoder:
         self.device = pair.device
         self.calls = Counter()
         opts = pair.opts
+        self.hybrid = pair.checkpoint.slotted and role == "thinker"
+        extra = {}
+        if self.hybrid:
+            # One live GDN state per session and one transient diagnostic checkpoint.
+            extra["max_mamba_cache_size"] = opts.max_sessions + 1
         args = ServerArgs(
+            **extra,
             model_path=str(view),
             device=self.device.type,
             dtype="bfloat16",
@@ -93,7 +100,7 @@ class Decoder:
             load_format="safetensors",
             context_length=capacity,
             max_total_tokens=capacity * opts.max_sessions + 128,
-            mem_fraction_static=0.76,
+            mem_fraction_static=0.94 if self.hybrid else 0.76,
             max_running_requests=opts.max_sessions,
             disable_radix_cache=True,
             disable_overlap_schedule=True,
@@ -111,7 +118,12 @@ class Decoder:
         self.ctx = rt.create_context(
             args, role="scheduler", ranks=rt.SpawnRanks(world_rank=0, gpu_id=0)
         )
-        with duplex_graphs(opts.graph), self.scope():
+        self.forward_inputs = {} if pair.checkpoint.slotted else None
+        with (
+            private_inputs(self.forward_inputs),
+            duplex_graphs(opts.graph),
+            self.scope(),
+        ):
             if pair.parallel is None:
                 bootstrap.init_parallel_runtime(
                     server_args=args, device=self.device.type, dist_port=pair.port
@@ -141,11 +153,38 @@ class Decoder:
             self.runner = runner
             self.rows = runner.req_to_token_pool
             self.slots = runner.token_to_kv_pool_allocator
+            if self.hybrid and not hasattr(self.rows, "mamba_allocator"):
+                raise RuntimeError("missing hybrid request pool")
             self.embeddings = runner.model.model.embed_tokens
             if self.embeddings.weight.device != self.device:
                 raise RuntimeError(f"{role} was loaded on the wrong device")
             self.vocab = cfg.hf_config.vocab_size
+            self.host_lengths = torch.arange(
+                capacity + 1, dtype=torch.int32, device="cpu"
+            )
+            self.lengths = self.host_lengths.to(self.device)
+            self.token_ids = torch.arange(
+                self.vocab, dtype=torch.long, device=self.device
+            )
             self.width = cfg.hf_config.hidden_size
+            self.media_runner = None
+            self.prefill_exclusion = None
+            if (
+                pair.checkpoint.slotted
+                and opts.graph
+                and opts.attention_backend == "triton"
+                and getattr(opts, "unit_prefill_graph", True)
+            ):
+                from .prefill import EmbeddedPrefillRunner, prefill_exclusion
+
+                self.prefill_exclusion = prefill_exclusion(self.device, self.hybrid)
+                if self.prefill_exclusion is None:
+                    self.media_runner = EmbeddedPrefillRunner(self)
+                    runner.prefill_cuda_graph_runner = self.media_runner
+                else:
+                    logger.warning(
+                        "Using eager %s prefill (%s)", role, self.prefill_exclusion
+                    )
             logger.info("ready %s", self.info())
 
     @contextmanager
@@ -154,6 +193,14 @@ class Decoder:
         with rt.use_context(self.ctx):
             yield
 
+    def ids(self, tokens):
+        """Use an immutable device view for host-decided decode IDs."""
+        if isinstance(tokens, (list, tuple)) and len(tokens) == 1:
+            token = tokens[0]
+            if isinstance(token, int) and 0 <= token < self.vocab:
+                return self.token_ids[token : token + 1]
+        return torch.as_tensor(tokens, device=self.device, dtype=torch.long).reshape(-1)
+
     def embed(self, tokens):
         with self.scope():
             x = torch.as_tensor(tokens, dtype=torch.long, device=self.device)
@@ -161,7 +208,10 @@ class Decoder:
 
     def available(self):
         with self.scope():
-            return self.rows.available_size(), self.slots.available_size()
+            counts = self.rows.available_size(), self.slots.available_size()
+            if self.hybrid:
+                return (*counts, self.rows.mamba_allocator.available_size())
+            return counts
 
     def info(self):
         r = self.runner
@@ -183,6 +233,10 @@ class Decoder:
             ).__name__,
             "graph_captured": r.decode_cuda_graph_captured,
             "graph_bs": r.decode_cuda_graph_capture_bs,
+            "prefill_graph": self.media_runner.info()
+            if self.media_runner is not None
+            else None,
+            "prefill_exclusion": self.prefill_exclusion,
             "calls": dict(self.calls),
         }
 
@@ -201,8 +255,16 @@ class Stream:
             if rows is None:
                 raise BufferError(f"{decoder.role} has no free request rows")
             self.rows = rows
-            self.slots = None
+            self.slots = self.recurrent = None
+            self.canvas_pos = 0
             try:
+                if decoder.hybrid:
+                    pool = decoder.rows
+                    self.recurrent = pool.mamba_allocator.alloc(1)
+                    if self.recurrent is None:
+                        raise BufferError("no free GDN state")
+                    pool.mamba_pool.clear_slots(self.recurrent)
+                    pool.req_index_to_mamba_index_mapping[rows[0]] = self.recurrent[0]
                 self.slots = decoder.slots.alloc(decoder.capacity)
                 if self.slots is None:
                     raise BufferError(f"{decoder.role} KV reservation failed")
@@ -224,22 +286,58 @@ class Stream:
             self.closed = True
             if self.slots is not None:
                 self.decoder.slots.free(self.slots)
+            if self.recurrent is not None:
+                pool = self.decoder.rows
+                pool.req_index_to_mamba_index_mapping[self.rows[0]] = 0
+                pool.mamba_allocator.free(self.recurrent)
+                self.recurrent = None
             self.decoder.rows.free_rows(self.rows)
             self.slots = None
 
     def rewind(self, length=0):
         if self.closed or self.failed or not 0 <= length <= self.length:
             raise ValueError("invalid KV rewind")
+        if self.decoder.hybrid:
+            if length:
+                raise ValueError("recurrent rewind requires a saved state")
+            with self.decoder.scope():
+                self.decoder.rows.mamba_pool.clear_slots(self.recurrent)
+            self.canvas_pos = 0
         self.length = length
 
-    def push(self, tokens, embeds=None):
+    @contextmanager
+    def speculative(self):
+        """Run an isolated diagnostic branch. A KV cursor alone cannot rewind GDN."""
+        if self.closed or self.failed:
+            raise RuntimeError("inactive stream")
+        before = self.length, self.canvas_pos
+        backup = None
+        with self.decoder.scope():
+            pool = self.decoder.rows
+            if self.decoder.hybrid:
+                backup = pool.mamba_allocator.alloc(1)
+                if backup is None:
+                    raise BufferError("no spare GDN state")
+            try:
+                if backup is not None:
+                    pool.mamba_pool.copy_from(self.recurrent, backup)
+                yield
+                if backup is not None:
+                    pool.mamba_pool.copy_from(backup, self.recurrent)
+                self.length, self.canvas_pos = before
+            except BaseException:
+                self.failed = True
+                raise
+            finally:
+                if backup is not None:
+                    pool.mamba_allocator.free(backup)
+
+    def push(self, tokens, embeds=None, *, canvas=None):
         if self.closed or self.failed:
             raise RuntimeError("inactive stream")
         d = self.decoder
         with d.scope():
-            ids = torch.as_tensor(tokens, device=self.device, dtype=torch.long).reshape(
-                -1
-            )
+            ids = d.ids(tokens)
             n = ids.numel()
             end = self.length + n
             if not n or end > d.capacity:
@@ -251,8 +349,8 @@ class Stream:
             ):
                 raise ValueError("embedding length, width or device mismatch")
             decode = n == 1 and self.length > 0 and embeds is None
-            host_len = torch.tensor([end], device="cpu", dtype=torch.int32)
-            seq = host_len.to(self.device)
+            host_len = d.host_lengths[end : end + 1]
+            seq = d.lengths[end : end + 1]
             # The SRT residual path may update its input buffer in place. Keep the
             # session's prompt/condition immutable across rollback and rollover.
             owned = embeds.clone() if embeds is not None else None
@@ -279,17 +377,26 @@ class Stream:
                 attention_kv_len_lower_bound=self.length,
                 lora_ids=[None],
             )
+            if d.hybrid:
+                if canvas is None:
+                    axes = self.positions[self.canvas_pos : self.canvas_pos + n]
+                    batch.mrope_positions = axes.expand(3, -1)
+                    next_pos = self.canvas_pos + n
+                else:
+                    batch.mrope_positions, next_pos = canvas
+                    if (
+                        batch.mrope_positions.shape != (3, n)
+                        or batch.mrope_positions.device != self.device
+                        or not self.canvas_pos < next_pos <= end
+                    ):
+                        raise ValueError("invalid canvas positions")
             if not decode:
                 batch.extend_num_tokens = n
                 batch.extend_seq_lens_cpu = [n]
                 batch.extend_prefix_lens_cpu = [self.length]
                 batch.extend_logprob_start_lens_cpu = [0]
-                batch.extend_seq_lens = torch.tensor(
-                    [n], device=self.device, dtype=torch.int32
-                )
-                batch.extend_prefix_lens = torch.tensor(
-                    [self.length], device=self.device, dtype=torch.int32
-                )
+                batch.extend_seq_lens = d.lengths[n : n + 1]
+                batch.extend_prefix_lens = d.lengths[self.length : self.length + 1]
                 batch.extend_start_loc = self.first
             runner_ids = d.runner.runner_ids
             runner_ids.own_plan(batch).bind(batch, runner_ids, cols=None)
@@ -308,9 +415,12 @@ class Stream:
                 self.failed = True
                 raise
             self.length = end
-            d.calls[
-                "replay" if output.can_run_graph else ("decode" if decode else "extend")
-            ] += 1
+            if d.hybrid:
+                self.canvas_pos = next_pos
+            if decode:
+                d.calls["replay" if output.can_run_graph else "decode"] += 1
+            else:
+                d.calls["prefill_replay" if output.can_run_graph else "extend"] += 1
             return Step(logits, hidden, output.can_run_graph)
 
 
@@ -319,6 +429,8 @@ class Pair:
         self.checkpoint = checkpoint
         self.opts = opts
         self.device = torch.device(device)
+        if checkpoint.slotted and self.device.type != "cuda":
+            raise ValueError("MiniCPM-o 5.5 full-duplex currently requires CUDA")
         self.port = _port()
         self.parallel = None
         self.thread = threading.get_ident()
@@ -331,18 +443,33 @@ class Pair:
     def __enter__(self):
         from .models.decoders import EntryClass
 
-        if not all(cls.__name__ in ModelRegistry.models for cls in EntryClass):
+        required = list(EntryClass)
+        if self.checkpoint.slotted:
+            from .bootstrap import register_hybrid_ops
+            from .models.hybrid import FLMiniCPMO5Thinker
+
+            register_hybrid_ops()
+            required.append(FLMiniCPMO5Thinker)
+        if not all(cls.__name__ in ModelRegistry.models for cls in required):
             ModelRegistry.register("sglang_fl.duplex.models", strict=True)
-        if any(ModelRegistry.models[cls.__name__] is not cls for cls in EntryClass):
+        if any(ModelRegistry.models[cls.__name__] is not cls for cls in required):
             raise RuntimeError("decoder registration collision")
         self.work = tempfile.TemporaryDirectory(prefix="fl-duplex-")
         root = Path(self.work.name)
         try:
             self.thinker = Decoder(
-                self, "thinker", self.checkpoint.view("thinker", root), 8192
+                self,
+                "thinker",
+                self.checkpoint.view("thinker", root),
+                16384 if self.checkpoint.slotted else 8192,
             )
             self.talker = Decoder(
                 self, "talker", self.checkpoint.view("talker", root), 4096
+            )
+            self.input_isolation = (
+                verify_input_isolation(self.thinker, self.talker)
+                if self.checkpoint.slotted
+                else None
             )
             self.condition = SpeechCondition(
                 self.checkpoint, self.device, self.talker.embeddings.weight.dtype

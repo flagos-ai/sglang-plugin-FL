@@ -6,13 +6,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 import torch
 from torch.nn import functional as F
 
+from .token2wav.causal_hift import CausalHiFT, CausalState
 from .token2wav.hift import HiFTGenerator
 from .token2wav.loader import load_flow
-from .token2wav.speech_tokenizer import S3TokenizerV2
 
 SILENCE = 4218
 TOKENS_PER_UNIT = 25
@@ -33,6 +34,24 @@ class SynthesisState:
     pending: list = field(default_factory=lambda: [SILENCE] * 3)
     started: bool = False
     finished: bool = False
+    causal: CausalState | None = None
+    samples: int = 0
+
+
+def fade_junction(wave, position):
+    """Apply the per-turn 30 ms cosine notch around the 120 ms silence boundary."""
+    center = 3 * OUTPUT_RATE // 25
+    radius = 30 * OUTPUT_RATE // 1000
+    left = max(0, center - radius - position)
+    right = min(wave.numel(), center + radius - position)
+    if left < right:
+        delta = (
+            torch.arange(left, right, device=wave.device, dtype=torch.float32)
+            + position
+            - center
+        )
+        wave[left:right].mul_(0.5 - 0.5 * torch.cos(delta * (math.pi / radius)))
+    return wave
 
 
 def _trim(state, prompt_frames, new_frames, stride, lower):
@@ -40,7 +59,13 @@ def _trim(state, prompt_frames, new_frames, stride, lower):
     # order. Keep a suffix of the oldest retained block, not a raw prefix.
     cache = state.cache
     history = cache["estimator_attention_cache"]
-    length = history.shape[4] - prompt_frames
+    segmented = isinstance(history, tuple)
+    if segmented:
+        if history[-1].shape[4] != prompt_frames:
+            raise ValueError("inconsistent prompt length")
+        length = sum(block.shape[4] for block in history[:-1])
+    else:
+        length = history.shape[4] - prompt_frames
     state.windows.insert(0, new_frames)
     if sum(state.windows) != length:
         raise ValueError("inconsistent estimator window")
@@ -50,14 +75,20 @@ def _trim(state, prompt_frames, new_frames, stride, lower):
     for i, width in enumerate(state.windows):
         if used + width >= TAIL_FRAMES:
             keep = TAIL_FRAMES - used
-            cache["estimator_attention_cache"] = torch.cat(
-                (
-                    history[..., :used, :],
-                    history[..., used + width - keep : used + width, :],
-                    history[..., length:, :],
-                ),
-                dim=4,
-            )
+            if segmented:
+                # Blocks are newest first; their frames are chronological.
+                # Keep a view into just the boundary block, never into scratch.
+                retained = (*history[:i], history[i][..., -keep:, :], history[-1])
+            else:
+                retained = torch.cat(
+                    (
+                        history[..., :used, :],
+                        history[..., used + width - keep : used + width, :],
+                        history[..., length:, :],
+                    ),
+                    dim=4,
+                )
+            cache["estimator_attention_cache"] = retained
             state.windows = state.windows[:i] + [keep]
             break
         used += width
@@ -84,9 +115,11 @@ def _trim(state, prompt_frames, new_frames, stride, lower):
 class Synthesizer:
     def __init__(self, checkpoint, device, ref):
         from .speaker import reference_features
+        from .token2wav.speech_tokenizer import S3TokenizerV2
 
         self.device = device
-        root = checkpoint.root / "assets" / "token2wav"
+        root = checkpoint.vocoder_dir
+        self.causal = checkpoint.slotted
         self.steps = int(checkpoint.tts["s3_stream_n_timesteps"])
         self.flow = load_flow(root / "flow.yaml")
         flow_state = torch.load(root / "flow.pt", map_location="cpu", weights_only=True)
@@ -100,12 +133,19 @@ class Synthesizer:
             strict=True,
         )
         self.flow.to(device).eval()
-        self.hift = HiFTGenerator()
+        self.hift = CausalHiFT() if self.causal else HiFTGenerator()
         hift_state = torch.load(root / "hift.pt", map_location="cpu", weights_only=True)
         self.hift.load_state_dict(
             {n.removeprefix("generator."): v for n, v in hift_state.items()},
             strict=True,
         )
+        if self.causal:
+            # Inference-only weights. Materialize normalization once per module.
+            from torch.nn.utils import parametrize
+
+            for module in list(self.hift.modules()):
+                if parametrize.is_parametrized(module, "weight"):
+                    parametrize.remove_parametrizations(module, "weight")
         self.hift.to(device).eval()
         tokenizer = (
             S3TokenizerV2(root / "speech_tokenizer_v2_25hz.onnx").to(device).eval()
@@ -147,11 +187,41 @@ class Synthesizer:
             n_timesteps=self.steps,
         )
 
+    def capture_chunks(self):
+        """Capture the initial, second, and steady 50-frame windows only."""
+        from .replay import ChunkGraphs
+
+        if not self.causal:
+            raise ValueError("a causal vocoder is required")
+        self.flow.decoder.cache_schedule(self.steps)
+        graphs = ChunkGraphs(self.device)
+        self.flow.decoder.chunk_graphs = graphs
+        self.hift.chunk_graphs = graphs
+        state = self.open()
+        codes = self.prompt_codes[0, :TOKENS_PER_UNIT].tolist()
+        if len(codes) < TOKENS_PER_UNIT:
+            codes.extend([SILENCE] * (TOKENS_PER_UNIT - len(codes)))
+        for _ in range(3):
+            list(self.push(state, codes))
+        graphs.building = False
+        graphs.counts.clear()
+
+    def graph_info(self):
+        graphs = self.flow.decoder.chunk_graphs
+        return graphs.info() if graphs is not None else None
+
     def open(self, seed=123):
         generator = torch.Generator(device=self.device).manual_seed(seed)
         # advance() allocates its own attention window before writing the new rows.
         return SynthesisState(
-            cache={k: v.clone() for k, v in self.base.items()}, noise=generator
+            cache={
+                k: (v,)
+                if self.causal and k == "estimator_attention_cache"
+                else v.clone()
+                for k, v in self.base.items()
+            },
+            noise=generator,
+            causal=CausalState() if self.causal else None,
         )
 
     def decode(self, state, tokens, final):
@@ -166,6 +236,15 @@ class Synthesizer:
             self.flow.up_rate,
             len(self.flow.encoder.encoders),
         )
+        if self.causal:
+            # The first two mel frames belong to the initial silence prefix.
+            # Use the same log floor as the 24 kHz reference features.
+            if state.causal.mel is None:
+                mel[..., :2].fill_(math.log(1e-5))
+            wave = self.hift.render(state.causal, mel.float(), state.noise, final)
+            fade_junction(wave, state.samples)
+            state.samples += wave.numel()
+            return wave
         if state.mel is not None:
             mel = torch.cat((state.mel, mel), dim=-1)
         self.hift.noise_generator = state.noise
@@ -183,6 +262,9 @@ class Synthesizer:
         state.speech = speech[..., -OVERLAP:].clone()
         return speech[0] if final else speech[0, :-OVERLAP]
 
+    def needed(self, state):
+        return TOKENS_PER_UNIT + self.lookahead - len(state.pending)
+
     def push(self, state, tokens, *, final=False):
         """Yield each chunk as soon as the flow window is available."""
         if state.finished:
@@ -193,11 +275,15 @@ class Synthesizer:
         state.started |= bool(tokens)
         state.pending.extend(tokens)
         window = TOKENS_PER_UNIT + self.lookahead
-        least = self.lookahead + 5 if first else window
+        # Only 4.5 allows an early partial first flush. The 5.0 agent slot
+        # policy waits for a full native window except at turn end.
+        least = self.lookahead + 5 if first and not self.causal else window
         while len(state.pending) >= least:
             batch = state.pending[:window]
             del state.pending[: len(batch) - self.lookahead]
-            yield self.decode(state, batch, False)
+            wave = self.decode(state, batch, False)
+            if wave.numel():
+                yield wave
         if final:
             if state.started and state.pending:
                 yield self.decode(state, state.pending, True)

@@ -33,6 +33,9 @@ QWEN = (
 )
 
 
+SLOT_VERSIONS = ("5.5",)
+
+
 class Checkpoint:
     def __init__(self, root: Path):
         self.root = root.resolve()
@@ -41,12 +44,28 @@ class Checkpoint:
             (self.root / "model.safetensors.index.json").read_text()
         )["weight_map"]
         cfg = self.config
-        if cfg.get("model_type") != "minicpmo" or cfg.get("version") != "4.5":
-            raise ValueError("fl-duplex requires OpenBMB MiniCPM-o 4.5")
+        version = cfg.get("version")
+        if cfg.get("model_type") != "minicpmo" or version not in (
+            "4.5",
+            *SLOT_VERSIONS,
+        ):
+            raise ValueError("fl-duplex requires MiniCPM-o 4.5 or 5.5")
+        self.slotted = version in SLOT_VERSIONS
+        condition = "hidden_text_merge"
+        if self.slotted:
+            condition = "tokens_and_hidden_merge"
+            if (
+                cfg.get("text_model_type") != "qwen3_5_moe_text"
+                or cfg.get("mrope_mode") != "canvas"
+                or not cfg.get("duplex_slot_protocol")
+                or cfg["tts_config"].get("normalize_projected_hidden_type") != "l2_norm"
+                or not cfg["tts_config"].get("use_llm_tokens")
+            ):
+                raise ValueError("unsupported MiniCPM-o 5 duplex topology")
         self.tts = cfg["tts_config"]
         if (
             self.tts["num_vq"] != 1
-            or self.tts["condition_type"] != "hidden_text_merge"
+            or self.tts["condition_type"] != condition
             or self.tts["llm_dim"] != cfg["hidden_size"]
             or self.tts["backbone_model"] != "llama"
         ):
@@ -59,8 +78,57 @@ class Checkpoint:
             ):
                 raise ValueError(f"invalid model shard {name}")
 
+    @property
+    def vocoder_dir(self):
+        name = "token2wav_causal_vocoder" if self.slotted else "token2wav"
+        return self.root / "assets" / name
+
+    def _hybrid_config(self):
+        source = self.config
+        layers = source["layer_types"]
+        interval = layers.index("full_attention") + 1
+        expected = [
+            "full_attention" if (i + 1) % interval == 0 else "linear_attention"
+            for i in range(source["num_hidden_layers"])
+        ]
+        if layers != expected:
+            raise ValueError("irregular hybrid layout is unsupported by SRT 1.0")
+        keys = COMMON + (
+            "vocab_size",
+            "bos_token_id",
+            "eos_token_id",
+            "pad_token_id",
+            "rope_parameters",
+            "partial_rotary_factor",
+            "rms_norm_eps",
+            "head_dim",
+            "attention_bias",
+            "attention_dropout",
+            "attn_output_gate",
+            "num_experts",
+            "num_experts_per_tok",
+            "moe_intermediate_size",
+            "shared_expert_intermediate_size",
+            "linear_conv_kernel_dim",
+            "linear_key_head_dim",
+            "linear_num_key_heads",
+            "linear_num_value_heads",
+            "linear_value_head_dim",
+            "layer_types",
+            "mamba_ssm_dtype",
+            "mlp_only_layers",
+        )
+        return dict(
+            {key: source[key] for key in keys},
+            full_attention_interval=interval,
+            model_type=source["text_model_type"],
+            architectures=["FLMiniCPMO5Thinker"],
+        )
+
     def role_config(self, role):
-        if role == "thinker":
+        if role == "thinker" and self.slotted:
+            cfg = self._hybrid_config()
+        elif role == "thinker":
             cfg = {k: self.config[k] for k in COMMON + QWEN}
             cfg.update(model_type="qwen3", architectures=["FLMiniCPMOThinker"])
         elif role == "talker":

@@ -154,11 +154,9 @@ def verify_pair(pair):
             )
             logger.info("dual decoder round %s", rounds[-1])
         # Abandon a partially decoded turn and verify that future tokens are invisible.
-        snapshot = q.length, a.length
-        next_q = q.push([ids[-1]])
-        next_a = a.push([codes[-1]])
-        q.rewind(snapshot[0])
-        a.rewind(snapshot[1])
+        with q.speculative(), a.speculative():
+            next_q = q.push([ids[-1]])
+            next_a = a.push([codes[-1]])
         cancels = [
             _compare(next_q.logits, q.push([ids[-1]]).logits),
             _compare(next_a.logits, a.push([codes[-1]]).logits),
@@ -178,10 +176,30 @@ def verify_pair(pair):
         raise RuntimeError("KV leak after reuse")
     if pair.opts.graph and any(d.calls["replay"] == 0 for d in (t, v)):
         raise RuntimeError("captured graph was never replayed")
+    vision = None
+    if pair.checkpoint.slotted:
+        from .vision import FrameEncoder
+
+        with t.scope():
+            frame_encoder = FrameEncoder(pair.checkpoint, pair.device)
+            image = np.zeros((360, 640, 3), dtype=np.uint8)
+            image[:180, :, 1] = 255
+            left, h, w = frame_encoder(image)
+            right, _, _ = frame_encoder(image[::-1].copy())
+            diff = _compare(left, right)
+            if not torch.isfinite(left).all() or not diff["l2"] > 0:
+                raise RuntimeError("vision input did not affect frame embeddings")
+            vision = dict(
+                weights=frame_encoder.counts,
+                grid=[h, w],
+                device=str(left.device),
+                difference=diff,
+            )
     if pair.opts.report:
         np.savez(pair.opts.report.with_suffix(".npz"), **arrays)
     return {
         "teacher_forced": bool(ref),
+        "vision": vision,
         "seconds": perf_counter() - start,
         "rounds": rounds,
         "independent_contexts": True,

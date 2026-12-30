@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 from .protocol import INPUT_RATE, SpeechDetector
+from .frame_stack import stack_frames
 from .realtime_media import (
     InvalidEvent,
     Microphone,
@@ -59,6 +60,8 @@ class RealtimeConnection(MediaLoop):
         self.partial = np.zeros(INPUT_RATE, dtype=np.float32)
         self.size = self.heard = 0
         self.frame = None
+        self.frames = []
+        self.last_frame_stamp = None
         self.geometry = None
         self.mic = None
 
@@ -107,6 +110,12 @@ class RealtimeConnection(MediaLoop):
                 )
         else:
             settings = Settings.parse(session, self.model)
+            if settings.stack_frames > 1 and not self.omni:
+                raise InvalidEvent(
+                    "Image input is unavailable on this model",
+                    "session.sglang.stack_frames",
+                    code="not_supported",
+                )
             try:
                 info = await self.worker(
                     "start",
@@ -141,7 +150,13 @@ class RealtimeConnection(MediaLoop):
         return samples * 1000 / self.settings.rate
 
     def submit_unit(self, end):
+        if self.frames:
+            self.frame = (
+                self.frames[0] if len(self.frames) == 1 else stack_frames(self.frames)
+            )
         self.queue(self.partial, self.heard)
+        self.frames.clear()
+        self.last_frame_stamp = None
         self.media.put_nowait(
             dict(
                 unit_id=f"unit_{self.unit}",
@@ -206,20 +221,25 @@ class RealtimeConnection(MediaLoop):
             )
         start = self.ms(self.start_sample)
         if (
-            self.frame is not None
-            or type(stamp) not in (float, int)
+            type(stamp) not in (float, int)
             or not start <= stamp < start + 1000
+            or (self.last_frame_stamp is not None and stamp < self.last_frame_stamp)
         ):
             raise InvalidEvent(
-                "Expected one image in the current uncommitted unit",
+                "Expected an ordered image in the current uncommitted unit",
                 "image",
                 code="invalid_state",
+            )
+        if len(self.frames) >= self.settings.stack_frames:
+            raise InvalidEvent(
+                "Unit frame count exceeds limit", "image", code="buffer_overflow"
             )
         frame = await asyncio.to_thread(decode_image, value, mime)
         if self.geometry and frame.shape != self.geometry:
             raise InvalidEvent("Image dimensions must remain constant", "image")
         self.geometry = frame.shape
-        self.frame = frame
+        self.frames.append(frame)
+        self.last_frame_stamp = stamp
 
     async def clear(self):
         count = self.accepted - self.start_sample
@@ -229,6 +249,8 @@ class RealtimeConnection(MediaLoop):
         self.partial.fill(0)
         self.size = self.heard = 0
         self.frame = None
+        self.frames.clear()
+        self.last_frame_stamp = None
         self.speech = SpeechDetector()
         self.mic = Microphone(self.settings.rate)
         await self.send(
@@ -238,7 +260,7 @@ class RealtimeConnection(MediaLoop):
         )
 
     async def end(self):
-        if self.frame is not None and self.accepted == self.start_sample:
+        if self.frames and self.accepted == self.start_sample:
             raise InvalidEvent("Image needs audio for its unit", "image")
         if self.input.full() and self.accepted > self.start_sample:
             raise InvalidEvent("Input queue full", code="buffer_overflow")
@@ -505,6 +527,9 @@ class RealtimeConnection(MediaLoop):
                         lag_ms=d["lag_ms"],
                         ms=d.get("ms"),
                         visual_grid=d.get("visual_grid"),
+                        visual_grids=d.get("visual_grids"),
+                        input_frames=d.get("input_frames"),
+                        prefill_tokens=d.get("prefill_tokens"),
                         reply_from_tool=d.get("reply_from_tool"),
                         audio_samples=d.get("audio_samples"),
                         stale=d["stale"],

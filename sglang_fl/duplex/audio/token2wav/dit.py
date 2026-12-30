@@ -26,6 +26,13 @@ from .conformer_state import (
 TIMESTEP_MAX_PERIOD = 10000
 
 
+def _project(layer, x):
+    """Preserve activation dtype across a packed inference projection."""
+    if layer.weight.dtype == x.dtype:
+        return layer(x)
+    return layer(x.to(layer.weight.dtype)).to(x.dtype)
+
+
 class MLP(torch.nn.Module):
     def __init__(
         self,
@@ -50,11 +57,11 @@ class MLP(torch.nn.Module):
         self.drop2 = nn.Dropout(drop)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.fc1(x)
+        x = _project(self.fc1, x)
         x = self.act(x)
         x = self.drop1(x)
         x = self.norm(x)
-        x = self.fc2(x)
+        x = _project(self.fc2, x)
         x = self.drop2(x)
         return x
 
@@ -130,13 +137,13 @@ class Attention(torch.nn.Module):
         if self.fused_qkv_weight is not None and (
             window is not None or state is not None
         ):
-            q, k, v = F.linear(x, self.fused_qkv_weight, self.fused_qkv_bias).split(
-                self.inner_dim, dim=-1
-            )
+            w = self.fused_qkv_weight
+            packed = F.linear(x.to(w.dtype), w, self.fused_qkv_bias)
+            q, k, v = packed.to(x.dtype).split(self.inner_dim, dim=-1)
         else:
-            q = self.to_q(x)
-            k = self.to_k(x)
-            v = self.to_v(x)
+            q = _project(self.to_q, x)
+            k = _project(self.to_k, x)
+            v = _project(self.to_v, x)
         q = self.to_heads(q)
         k = self.to_heads(k)
         v = self.to_heads(v)
@@ -170,7 +177,7 @@ class Attention(torch.nn.Module):
             dropout_p=self.attn_drop.p if self.training else 0.0,
         )
         x = x.transpose(1, 2).reshape(b, t, -1)
-        x = self.proj(x)
+        x = _project(self.proj, x)
         x = self.proj_drop(x)
         return x, next_state
 
@@ -330,15 +337,27 @@ class DiTBlock(nn.Module):
             nn.SiLU(), nn.Linear(hidden_size, 9 * hidden_size, bias=True)
         )
 
+    @torch.no_grad()
+    def prepare_projections(self, mode):
+        """Pack once on the target device, after FP32 prompt setup and before capture."""
+        if mode != "fused" or self.training:
+            raise ValueError("expected an inference projection mode")
+        if self.attn.fused_qkv_weight is not None:
+            raise RuntimeError("DiT projections already packed")
+        self.attn.enable_fused_qkv()
+
     def forward(
         self,
         x: torch.Tensor,
-        timestep_embedding: torch.Tensor,
+        timestep_embedding: torch.Tensor | None,
         attn_mask: torch.Tensor | None,
         convolution_state: ConvBlockState | None = None,
         attention_state: AttentionState | None = None,
         attention_window: torch.Tensor | None = None,
+        modulation: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, ConvBlockState | None, AttentionState | None]:
+        if modulation is None:
+            modulation = self.adaLN_modulation(timestep_embedding)
         (
             shift_msa,
             scale_msa,
@@ -349,7 +368,7 @@ class DiTBlock(nn.Module):
             shift_conv,
             scale_conv,
             gate_conv,
-        ) = self.adaLN_modulation(timestep_embedding).chunk(9, dim=-1)
+        ) = modulation.chunk(9, dim=-1)
         attention, next_attention_state = self.attn(
             modulate(self.norm1(x), shift_msa, scale_msa),
             attn_mask,
@@ -375,9 +394,14 @@ class FinalLayer(nn.Module):
         self.linear = nn.Linear(hidden_size, out_channels, bias=True)
 
     def forward(
-        self, x: torch.Tensor, timestep_embedding: torch.Tensor
+        self,
+        x: torch.Tensor,
+        timestep_embedding: torch.Tensor | None,
+        modulation: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        shift, scale = self.adaLN_modulation(timestep_embedding).chunk(2, dim=-1)
+        if modulation is None:
+            modulation = self.adaLN_modulation(timestep_embedding)
+        shift, scale = modulation.chunk(2, dim=-1)
         x = modulate(self.norm_final(x), shift, scale)
         x = self.linear(x)
         return x
@@ -466,6 +490,14 @@ class DiT(nn.Module):
             pass
         return x.transpose(1, 2)
 
+    def modulation(self, t):
+        """Time-only projections for a fixed schedule, in the inference dtype."""
+        embedded = self.t_embedder(t).unsqueeze(1)
+        layers = torch.stack(
+            [block.adaLN_modulation(embedded) for block in self.blocks]
+        )
+        return layers, self.final_layer.adaLN_modulation(embedded)
+
     def forward_chunk(
         self,
         x: torch.Tensor,
@@ -474,9 +506,12 @@ class DiT(nn.Module):
         speaker_embeddings: torch.Tensor,
         mel_conditioning: torch.Tensor,
         state: DiTState,
+        modulation: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, DiTState]:
         """Run one chunk against the streams' histories, masked only for ragged rows."""
-        timestep_embedding = self.t_embedder(t).unsqueeze(1)
+        timestep_embedding = (
+            self.t_embedder(t).unsqueeze(1) if modulation is None else None
+        )
         x = self.in_proj(self.pack_inputs(x, mu, speaker_embeddings, mel_conditioning))
         next_convolution: list[torch.Tensor] = []
         next_attention: list[torch.Tensor] = []
@@ -501,6 +536,7 @@ class DiT(nn.Module):
                     convolution_state,
                     None,
                     state.attention[index],
+                    modulation=modulation[0][index] if modulation is not None else None,
                 )
             else:
                 x, convolution_state, attention_state = block(
@@ -509,6 +545,7 @@ class DiT(nn.Module):
                     state.attention_mask,
                     ConvBlockState(),
                     AttentionState(),
+                    modulation=modulation[0][index] if modulation is not None else None,
                 )
                 assert attention_state is not None
                 assert attention_state.history is not None
@@ -524,7 +561,9 @@ class DiT(nn.Module):
                     dim=1,
                 )
             )
-        x = self.final_layer(x, timestep_embedding).transpose(1, 2)
+        x = self.final_layer(
+            x, timestep_embedding, modulation[1] if modulation is not None else None
+        ).transpose(1, 2)
         if state.attention is not None:
             next_attention_window = state.attention
         else:

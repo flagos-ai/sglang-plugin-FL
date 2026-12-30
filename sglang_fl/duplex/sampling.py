@@ -78,6 +78,9 @@ class Sampler:
         return token
 
     def speech(self, scores, codes, eos, may_stop):
+        return int(self.speech_choice(scores, codes, eos, may_stop).item())
+
+    def speech_choice(self, scores, codes, eos, may_stop):
         x = scores.float() / 0.8
         if codes:
             ids = torch.tensor(sorted(set(codes[-16:])), device=x.device)
@@ -87,4 +90,4 @@ class Sampler:
             )
         if not may_stop:
             x[eos] = -torch.inf
-        return int(_categorical(x, self.audio_rng).item())
+        return _categorical(x, self.audio_rng)

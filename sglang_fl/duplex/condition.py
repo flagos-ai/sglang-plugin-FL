@@ -29,11 +29,22 @@ class SpeechCondition(nn.Module):
         self.register_buffer(
             "boundary", torch.tensor([cfg["audio_bos_token_id"]], device=device)
         )
+        self.register_buffer(
+            "ending",
+            torch.tensor(
+                [cfg.get("text_eos_token_id", 0), cfg["audio_bos_token_id"]],
+                device=device,
+            )
+            if checkpoint.slotted
+            else None,
+        )
         self.normalize = cfg["normalize_projected_hidden"]
         self.eval()
 
-    def forward(self, ids, hidden):
-        tail = self.emb_text(self.boundary)
+    def forward(self, ids, hidden, *, turn_end=False):
+        tail = self.emb_text(
+            self.ending if turn_end and self.ending is not None else self.boundary
+        )
         if not ids:
             return tail
         if (

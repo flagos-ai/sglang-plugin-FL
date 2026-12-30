@@ -36,6 +36,16 @@ from .protocol import (
 logger = logging.getLogger(__name__)
 
 
+def _advance_playout(target, stamp, samples):
+    """Keep sample time separate from the earliest next WebSocket send."""
+    duration = samples / OUTPUT_RATE
+    # Keep at most 5 frames of phase debt after a block. Catch up by at
+    # most 3 ms per full frame, with no burst and no sample resampling.
+    target = max(target, stamp - 5 * FRAME_MS / 1000) + duration
+    earliest = stamp + duration * 0.85
+    return target, max(target, earliest)
+
+
 @dataclass(frozen=True)
 class ToolReply:
     value: tuple
@@ -47,7 +57,10 @@ class ToolReply:
 class MediaLoop(ABC):
     """Own the media clock, worker queue and independent playout task."""
 
-    def __init__(self, worker, key):
+    def __init__(self, worker, key, *, playout_reserve_ms=40):
+        if not 0 <= playout_reserve_ms <= 200:
+            raise ValueError("playout reserve must be between 0 and 200 ms")
+        self.playout_reserve_s = playout_reserve_ms / 1000
         self.worker = worker
         self.key = key
         self.origin = None
@@ -122,7 +135,6 @@ class MediaLoop(ABC):
                 self.frame,
             )
         )
-
         self.frame = None
 
     async def detect(self, frame):
@@ -229,7 +241,7 @@ class MediaLoop(ABC):
                 abort,
                 heard,
                 final,
-                *((frame,) if frame is not None else ()),
+                *((frame,) if self.omni else ()),
             )
             done = self.elapsed()
             trace["worker_start_s"] = trace.pop("_worker_clock") - self.origin
@@ -255,7 +267,7 @@ class MediaLoop(ABC):
                 await self.output.put((epoch, trace["turn"], b"", True))
 
     async def play(self):
-        due = 0.0
+        target = due = 0.0
         last = None
         while True:
             unit = await self.output.get()
@@ -278,9 +290,11 @@ class MediaLoop(ABC):
                 # Align its end with the next 1s tick. This delay is included in
                 # first sound, and never suppresses an input or an interrupt.
                 priming = max(0.0, 1.0 - len(pcm) / (2 * OUTPUT_RATE))
-                due = max(due, now + priming + 0.040)
-            else:
+                due = max(due, now + priming + self.playout_reserve_s)
+            elif last != (epoch, turn):
                 due = max(due, now)
+            if last != (epoch, turn):
+                target = due
             for offset in range(0, len(pcm), FRAME_OUT * 2):
                 delay = due - self.elapsed()
                 if delay > FRAME_MS / 1000:
@@ -303,7 +317,7 @@ class MediaLoop(ABC):
                     self.last_audible = stamp
                 self.out_samples += len(frame)
                 await self.send_audio(turn, epoch, chunk)
-                due = max(due, stamp - 0.003) + len(frame) / OUTPUT_RATE
+                target, due = _advance_playout(target, stamp, len(frame))
             if epoch != self.epoch:
                 due = 0.0
                 last = None
@@ -374,6 +388,7 @@ async def _main(opts, facts, executor):
             model=model,
             trace_dir=opts.trace_dir,
             vision=getattr(engine, "vision", None) is not None,
+            playout_reserve_ms=getattr(opts, "playout_reserve_ms", 40),
         )
 
     try:
