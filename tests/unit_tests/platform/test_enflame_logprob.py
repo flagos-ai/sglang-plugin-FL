@@ -91,8 +91,12 @@ def test_raw_optional_arguments_and_nested_device_return(monkeypatch, no_copy):
 
 @pytest.mark.parametrize("gcu", [False, True])
 @pytest.mark.parametrize("optional", [False, True])
-def test_chunk_preserves_optional_data_and_output_containers(gcu, optional):
+def test_chunk_preserves_optional_data_and_output_containers(monkeypatch, gcu, optional):
     module = _load("enflame_logprob_chunk_under_test", "logprob.py")
+    synchronize = Mock()
+    monkeypatch.setattr(
+        module, "torch", SimpleNamespace(gcu=SimpleNamespace(synchronize=synchronize))
+    )
     moves, calls = [], []
 
     class Input:
@@ -103,6 +107,7 @@ def test_chunk_preserves_optional_data_and_output_containers(gcu, optional):
 
         def cpu(self):
             assert gcu
+            synchronize.assert_called_once_with()
             moves.append(self)
             return self.host
 
@@ -136,4 +141,5 @@ def test_chunk_preserves_optional_data_and_output_containers(gcu, optional):
                                          precomputed_topk=precomputed) is result
     assert len(calls) == 1
     assert out_values == ["value"] and out_indices == ["index"]
+    assert synchronize.call_count == int(gcu)
     assert len(moves) == ((5 if optional else 1) if gcu else 0)
