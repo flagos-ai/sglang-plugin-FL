@@ -248,6 +248,11 @@ def apply_musa_patches() -> None:
     if _patches_applied:
         return
 
+    if os.getenv("SGLANG_FL_MUSA_DEEPEP_HT", "0") == "1":
+        from .deepep_ht import install_flagcx_deepep_ht
+
+        install_flagcx_deepep_ht()
+
     _patch_pp_send_recv_order()
     _patch_pp_launch_batch_add_sync()
     _patch_multimodal_mask()
