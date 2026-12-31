@@ -6,32 +6,44 @@
 
 from __future__ import annotations
 
+import json
 from xml.etree import ElementTree
 
 from .tools import literal, parse_action, strict_json
 
 
 def instructions(functions):
-    prompt = "You are operating in duplex Agent mode."
+    yield "You are operating in duplex Agent mode."
     if not functions:
-        return prompt
-    lines = []
-    for f in functions.values():
-        fields = {key: {"type": kind} for key, kind in f.parameters.items()}
-        for key, value in f.defaults.items():
-            fields[key]["default"] = value
-        schema = dict(type="object", properties=fields, required=sorted(f.required))
-        body = dict(name=f.name, description=f.description, parameters=schema)
-        lines.append(literal(dict(type="function", function=body)))
-    return (
-        prompt
-        + "\nUse the matching functions for the user's spoken requests, respecting corrections. "
-        "Wait for actual results before making dependent calls. Speak in the user's language.\n"
-        "<tools>\n" + "\n".join(lines) + "\n</tools>\n"
-        "Call functions silently using one XML element per call, for example "
-        '<function name="name"><param name="key">value</param></function>. '
-        "Use CDATA for multiline text. Exclude parameters the user did not supply."
+        return
+    # ToolSerializerMiniCPM4Xml, copyright 2026 OpenBMB, Apache-2.0.
+    _PREAMBLE = (
+        "You are provided with function signatures within <tools></tools> XML tags:\n"
     )
+    _DEFINITIONS_WRAP = "<tools>\n{definitions}\n</tools>\n"
+    _GUIDELINES = (
+        "\nTool usage guidelines:\n"
+        "- You may call zero or more functions. If no function calls are needed, "
+        "just answer normally and do not include any <function ... </function>.\n"
+        "- When calling a function, return an XML object within <function ... </function> using:\n"
+        '<function name="function-name"><param name="param-name">param-value</param></function>\n'
+        "- param-value may be multi-line. If it contains <, & or newline characters, "
+        "wrap it in a CDATA block: "
+        '<param name="param-name"><![CDATA[...multi-line value...]]></param>'
+    )
+
+    tools = [
+        dict(
+            type="function",
+            function=dict(name=f.name, description=f.description, parameters=f.schema),
+        )
+        for f in functions.values()
+    ]
+    yield _PREAMBLE
+    yield _DEFINITIONS_WRAP.format(
+        definitions=json.dumps(tools, ensure_ascii=False, allow_nan=False)
+    )
+    yield _GUIDELINES
 
 
 def decode_call(text, functions):
@@ -134,7 +146,12 @@ class Slots:
     def system(self, functions):
         return [
             self["im_start"],
-            *self.text("system\n" + instructions(functions)),
+            *self.text("system\n"),
+            *(
+                token
+                for segment in instructions(functions)
+                for token in self.text(segment)
+            ),
             self["im_end"],
         ]
 

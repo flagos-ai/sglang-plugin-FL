@@ -4,13 +4,14 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sglang_fl.duplex.realtime_media import decode_image, InvalidEvent
-from sglang_fl.duplex.slot_tools import decode_call, Slots
+from sglang_fl.duplex.slot_tools import decode_call, instructions, Slots
 from sglang_fl.duplex.tools import registry
 
 
@@ -51,6 +52,16 @@ def test_frame_rgb_round_trip():
     ]:
         with pytest.raises(InvalidEvent):
             decode_image(data, mime)
+
+
+def test_tool_schema_is_preserved_in_the_prompt():
+    agent, preamble, tools, guidelines = instructions(gate())
+    assert agent == "You are operating in duplex Agent mode."
+    assert preamble.endswith("\n") and guidelines.startswith("\n")
+    schema = json.loads(tools.splitlines()[1])[0]["function"]["parameters"]
+    assert schema["required"] == ["city"]
+    assert list(schema["properties"]) == ["city", "n", "fast"]
+    assert list(instructions({})) == [agent]
 
 
 def test_tool_arguments():
@@ -172,7 +183,17 @@ def test_canvas_and_cross_unit_action():
     d.reply_epoch = None
     d.epoch = 0
     wire = '<function name="lookup"><param name="city">San Francisco</param></function>'
-    sequence = iter([d.m["tool_call"], *wire.encode(), d.m["/tool_call"]])
+    sequence = iter(
+        [
+            d.m["think"],
+            65,
+            d.m["/think"],
+            d.m["tool_call"],
+            *wire.encode(),
+            d.m["/tool_call"],
+            d.m["non_spoken_eos"],
+        ]
+    )
 
     def output():
         logits = torch.full((248168,), -1.0)
@@ -189,10 +210,14 @@ def test_canvas_and_cross_unit_action():
         def push(tokens):
             nonlocal calls
             calls += 1
-            return output() if calls < 25 and len(tokens) == 1 else None
+            # The final forward at the budget boundary does not sample a token.
+            return output() if calls < 16 and len(tokens) == 1 else None
 
         d.q.push = push
-        list(d.silent_steps(output(), cancel, actions, float("inf"), {}))
+        stats = {}
+        list(d.silent_steps(output(), cancel, actions, float("inf"), stats))
+        if not actions:
+            assert stats["budget_exhausted"] and stats["non_spoken_count"] == 16
         turns += 1
     assert turns > 1 and actions == [
         dict(id="call-1", name="lookup", arguments={"city": "San Francisco"})

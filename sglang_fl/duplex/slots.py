@@ -266,8 +266,15 @@ class SlotDialog(Dialog):
         """Revised pad protocol. Only generated speech tokens enter the talker."""
         m = self.m
         ongoing = self.turn_open
-        decision = self.select(out.logits, ("listen", "speak")) if not ongoing else None
-        first = m["speak"] if ongoing else int(decision.item())
+        if ongoing:
+            first = m["speak"]
+        elif self.functions:
+            # The checkpoint's binary listen/speak decision uses P(speak) > 0.3.
+            logits = out.logits
+            odds = logits[m["speak"]].float() - logits[m["listen"]].float()
+            first = m["speak"] if odds.sigmoid().item() > 0.3 else m["listen"]
+        else:
+            first = int(self.select(out.logits, ("listen", "speak")).item())
         if cancel.is_set() and not ongoing:
             first = m["listen"]
         ids = [first]
@@ -324,7 +331,7 @@ class SlotDialog(Dialog):
         m = self.m
         closing = []
         count = 0
-        for i in range(25):
+        for i in range(16 if self.functions else 25):
             if cancel.is_set() or (i and monotonic() >= deadline):
                 break
             if self.wrapper:
@@ -333,21 +340,17 @@ class SlotDialog(Dialog):
                     chosen = out.logits[: m.base].argmax()
                 else:
                     chosen = self.select(out.logits, (closer,), True)
-            elif i or self.owed:
-                # A closed wrapper is always followed by its model delimiter.
-                closing = [m["non_spoken_eos"]]
-                count += 1
-                self.owed = False
-                break
             else:
-                choices = ("no_action", "think")
+                # A completed span permits another wrapper before the delimiter.
+                end = "non_spoken_eos" if i or self.owed else "no_action"
+                choices = (end, "think")
                 if self.functions:
                     choices += ("tool_call",)
                 chosen = self.select(out.logits, choices)
             yield True
             token = int(chosen.item())
             count += 1
-            if token == m["no_action"]:
+            if token in (m["no_action"], m["non_spoken_eos"]):
                 closing = [token]
                 self.owed = False
                 break
