@@ -104,13 +104,33 @@ recordings send `sglang.input_audio.end`, keep handling calls through
 `sglang.input_audio.drained`, then send `session.close` and wait for
 `session.closed`. A partial final unit is padded.
 
+## Image input
+
 MiniCPM-o 4.5 in this backend is audio-only. It rejects image input.
 For engines that advertise `image` in `input_modalities`, send a user
 `conversation.item.create` message with one `input_image` part and an
 inline `image_url` data URI. Alternatively use `sglang.input_image.append`
-with Base64 `image` and `sglang.t_ms`. Send at most one frame before the
-corresponding one-second audio unit fills. Image dimensions must stay
-fixed. Use JPEG or PNG up to 512 KiB, 1280 pixels on the long side,
+with Base64 `image` and `sglang.t_ms`. MiniCPM-o 5.5 accepts one image by default. Negotiate a larger input
+stack, for example:
+
+```json
+{"type":"session.update","session":{"type":"realtime","sglang":{"interaction":"native","stack_frames":60},"audio":{"input":{"format":{"type":"audio/pcm","rate":16000}}}}}
+```
+
+Use `session.updated.session.sglang.granted.input_image_format` to check
+the accepted limit. Send frames in chronological order for the current
+uncommitted one-second audio unit before the audio fills that unit:
+
+```json
+{"type":"sglang.input_image.append","image":"<base64 PNG or JPEG>","sglang":{"t_ms":0}}
+{"type":"sglang.input_image.append","image":"<base64 PNG or JPEG>","sglang":{"t_ms":16.67}}
+```
+
+The extension accepts an integer `stack_frames` from 1 to 60. For each
+nonempty unit the model receives the first image and, when there are
+subsequent images, a chronological collage containing all of them. Larger
+collages use resized cells to bound the encoder input. Image dimensions
+must stay fixed. Use JPEG or PNG up to 512 KiB, 1280 pixels on the long side,
 921600 pixels total and aspect ratio at most 8. Remote URLs are rejected.
 
 ## Scope and errors

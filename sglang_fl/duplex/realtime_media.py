@@ -10,6 +10,7 @@ import base64
 import io
 import math
 from dataclasses import dataclass
+from .frame_stack import MAX_STACK_FRAMES
 
 import numpy as np
 
@@ -84,6 +85,7 @@ class Settings:
     omni: bool
     tools: list
     registry: dict
+    stack_frames: int = 1
 
     @classmethod
     def parse(cls, session, model):
@@ -123,13 +125,18 @@ class Settings:
             ("interaction", "native"),
             ("tail_policy", "pad"),
             ("finish_mode", "input_end"),
-            ("stack_frames", 1),
         ):
             value = extension.get(key, expected)
             if type(value) is not type(expected) or value != expected:
                 raise InvalidEvent(
                     f"Only {expected} is available", "session.sglang." + key
                 )
+        stack_frames = extension.get("stack_frames", 1)
+        if type(stack_frames) is not int or not 1 <= stack_frames <= MAX_STACK_FRAMES:
+            raise InvalidEvent(
+                f"Expected 1 to {MAX_STACK_FRAMES} frames per unit",
+                "session.sglang.stack_frames",
+            )
         audio = fields(session.get("audio", {}), ("input", "output"), "session.audio")
         mic = fields(
             audio.get("input", {}), ("format", "turn_detection"), "session.audio.input"
@@ -170,7 +177,11 @@ class Settings:
                 )
         tools = session.get("tools", [])
         return cls(
-            rate, "sglang" in session or rate == INPUT_RATE, tools, functions(tools)
+            rate,
+            "sglang" in session or rate == INPUT_RATE,
+            tools,
+            functions(tools),
+            stack_frames,
         )
 
     def describe(self, key, model, vision):
@@ -218,16 +229,17 @@ class Settings:
                 granted["input_image_format"] = dict(
                     types=["image/jpeg", "image/png"],
                     max_bytes=MAX_IMAGE_BYTES,
-                    max_frames_per_unit=1,
+                    max_frames_per_unit=self.stack_frames,
                     max_slice_nums=1,
                     default_max_slice_nums=1,
-                    max_stack_frames=1,
+                    max_stack_frames=MAX_STACK_FRAMES,
                     max_stack_slice_nums=1,
                 )
             result["sglang"] = dict(
                 interaction="native",
                 tail_policy="pad",
                 finish_mode="input_end",
+                stack_frames=self.stack_frames,
                 granted=granted,
             )
         return result

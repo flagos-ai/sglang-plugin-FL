@@ -19,8 +19,9 @@ logger = logging.getLogger(__name__)
 
 
 def read_reference(checkpoint, device):
+    filename = "ref_audio_zh.wav" if checkpoint.slotted else "HT_ref_audio.wav"
     data, rate = sf.read(
-        checkpoint.root / "assets" / "HT_ref_audio.wav", dtype="float32", always_2d=True
+        checkpoint.root / "assets" / filename, dtype="float32", always_2d=True
     )
     if rate != INPUT_RATE or data.shape[1] != 1:
         raise ValueError("expected the 16 kHz mono publisher reference")
@@ -76,7 +77,7 @@ def verify_audio(checkpoint, device, report=None):
     cfg.intra_op_num_threads = 1
     cfg.inter_op_num_threads = 1
     oracle = ort.InferenceSession(
-        str(checkpoint.root / "assets" / "token2wav" / "campplus.onnx"),
+        str(checkpoint.vocoder_dir / "campplus.onnx"),
         sess_options=cfg,
         providers=["CPUExecutionProvider"],
     )

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]{0,62}")
@@ -57,6 +58,7 @@ class Function:
     parameters: dict
     required: frozenset
     defaults: dict = field(default_factory=dict)
+    schema: dict = field(default_factory=dict)
 
     @classmethod
     def parse(cls, spec):
@@ -93,7 +95,9 @@ class Function:
                 if value is not None:
                     cls(name, description, params, frozenset()).check({key: value})
                 defaults[key] = value
-        return cls(name, description, params, frozenset(required), defaults)
+        return cls(
+            name, description, params, frozenset(required), defaults, deepcopy(schema)
+        )
 
     def check(self, args):
         if (

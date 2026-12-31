@@ -38,6 +38,8 @@ class CausalConditionalCFM(torch.nn.Module):
     def __init__(self, estimator: DiT, inference_cfg_rate: float = 0.7) -> None:
         super().__init__()
         self.estimator = estimator
+        self.chunk_graphs = None
+        self.modulations = ()
         self.inference_cfg_rate = inference_cfg_rate
         self.out_channels = estimator.out_channels
         # note (0xtoward): seed locally so vocoding stays repeatable outside the talker process.
@@ -47,6 +49,22 @@ class CausalConditionalCFM(torch.nn.Module):
             torch.randn([1, self.out_channels, 50 * 600], generator=noise_generator),
             persistent=False,
         )
+
+    def _time_grid(self, like, steps):
+        grid = torch.linspace(0, 1, steps + 1, device=like.device, dtype=like.dtype)
+        return 1 - torch.cos(grid * 0.5 * torch.pi)
+
+    @torch.inference_mode()
+    def cache_schedule(self, steps):
+        # Build after loading and moving the frozen parameters. Match the
+        # sampler's repeated additions exactly, including their FP rounding.
+        grid = self._time_grid(self.rand_noise, steps)
+        t = grid[0].expand(2)
+        projected = []
+        for i in range(steps):
+            projected.append(self.estimator.modulation(t))
+            t = t + (grid[i + 1] - grid[i])
+        self.modulations = tuple(projected)
 
     @torch.inference_mode()
     def forward_chunk(
@@ -62,12 +80,20 @@ class CausalConditionalCFM(torch.nn.Module):
         if mu.size(0) != 1 or n_timesteps < 1:
             raise ValueError("expected one stream and positive step count")
         frames = mu.shape[-1]
-        offset = 0 if attention_window is None else attention_window.shape[4] - frames
+        blocks = attention_window if isinstance(attention_window, tuple) else None
+        if blocks is not None:
+            offset = sum(block.shape[4] for block in blocks)
+        else:
+            offset = (
+                0 if attention_window is None else attention_window.shape[4] - frames
+            )
         if offset < 0 or offset + frames > self.rand_noise.shape[-1]:
             raise ValueError("invalid flow window")
         x = self.rand_noise[:, :, offset : offset + frames] * temperature
-        grid = torch.linspace(0, 1, n_timesteps + 1, device=mu.device, dtype=mu.dtype)
-        grid = 1 - torch.cos(grid * 0.5 * torch.pi)
+        grid = self._time_grid(mu, n_timesteps)
+        cached = (
+            len(self.modulations) == n_timesteps and mu.dtype == self.rand_noise.dtype
+        )
 
         def pair(v):
             return torch.cat((v, torch.zeros_like(v)), dim=0)
@@ -76,19 +102,39 @@ class CausalConditionalCFM(torch.nn.Module):
         speaker_pair = pair(speaker_embeddings)
         condition_pair = pair(mel_conditioning)
         next_conv, next_attn = [], []
+        if blocks is not None:
+            # One scratch window is reused on this stream across diffusion
+            # steps. Persist only the newly generated keys and values.
+            ref = blocks[-1]
+            scratch = ref.new_empty((*ref.shape[1:4], offset + frames, ref.shape[-1]))
+            updates = ref.new_empty((*ref.shape[:4], frames, ref.shape[-1]))
         t = grid[0].expand(2)
         for i in range(n_timesteps):
             dt = grid[i + 1] - grid[i]
-            state = (
-                DiTState()
-                if attention_window is None
-                else DiTState(
+            if blocks is not None:
+                cursor = frames
+                for block in blocks:
+                    end = cursor + block.shape[4]
+                    scratch[..., cursor:end, :].copy_(block[i])
+                    cursor = end
+                state = DiTState(convolution=convolution_cache[i], attention=scratch)
+            elif attention_window is not None:
+                state = DiTState(
                     convolution=convolution_cache[i], attention=attention_window[i]
                 )
-            )
-            derivative, state = self.estimator.forward_chunk(
-                torch.cat((x, x)), mu_pair, t, speaker_pair, condition_pair, state
-            )
+            else:
+                state = DiTState()
+            args = (torch.cat((x, x)), mu_pair, t, speaker_pair, condition_pair, state)
+            if self.chunk_graphs is not None and cached:
+                derivative, state = self.chunk_graphs.dit(
+                    self.estimator, *args, self.modulations[i]
+                )
+            elif cached:
+                derivative, state = self.estimator.forward_chunk(
+                    *args, self.modulations[i]
+                )
+            else:
+                derivative, state = self.estimator.forward_chunk(*args)
             cond, uncond = derivative.chunk(2)
             x = x + dt * (
                 (1.0 + self.inference_cfg_rate) * cond
@@ -96,8 +142,12 @@ class CausalConditionalCFM(torch.nn.Module):
             )
             t = t + dt
             next_conv.append(state.convolution)
-            if attention_window is None:
+            if blocks is not None:
+                updates[i].copy_(state.attention[..., :frames, :])
+            elif attention_window is None:
                 next_attn.append(state.attention)
+        if blocks is not None:
+            return x, torch.stack(next_conv), (updates, *blocks)
         return (
             x,
             torch.stack(next_conv),
@@ -207,7 +257,11 @@ class CausalMaskedDiffWithXvec(torch.nn.Module):
         cc, ca = state.to_packed(self.up_rate)
         mu = self.encoder_proj(hidden).transpose(1, 2).contiguous()
         history = cache["estimator_attention_cache"]
-        window = F.pad(history, (0, 0, mu.shape[-1], 0))
+        window = (
+            history
+            if isinstance(history, tuple)
+            else F.pad(history, (0, 0, mu.shape[-1], 0))
+        )
         mel, ec, ea = self.decoder.forward_chunk(
             mu=mu,
             speaker_embeddings=speaker,

@@ -1053,10 +1053,12 @@ def load_plugin():
 
     # SGLang 1.0 initializes plugins before it calls ServeBackend.run.
     # Only explicit fl-duplex CLI processes need this profile.
+    explicit_duplex = False
     if "sglang.cli.serve" in sys.modules and sys.argv[1:2] == ["serve"]:
         from sglang_fl.duplex.bootstrap import configure_dispatch, requested
 
-        if requested(sys.argv):
+        explicit_duplex = requested(sys.argv)
+        if explicit_duplex:
             configure_dispatch()
 
     # 0. Build unified config (YAML + env vars)
@@ -1117,6 +1119,12 @@ def load_plugin():
             # hop on every decode step of every GDN layer.
             fla_excluded_ops = ("fused_recurrent_gated_delta_rule_packed_decode",)
             fla_excluded_gdn_ops = ("fused_recurrent_gated_delta_rule_packed_decode",)
+        if explicit_duplex:
+            # SRT 1.0's GDN caller supplies inplace_update and optional output
+            # buffers absent from the legacy FL chunk bridge. Preserve its
+            # prefill contract at both aliases. Packed decode still uses FL.
+            fla_excluded_ops += ("chunk_gated_delta_rule",)
+            fla_excluded_gdn_ops += ("chunk_gated_delta_rule",)
         patch_fla_functions(
             excluded_ops=fla_excluded_ops,
             excluded_gdn_ops=fla_excluded_gdn_ops,

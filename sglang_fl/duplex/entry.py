@@ -30,12 +30,49 @@ def _run(request):
     parser.add_argument(
         "--greedy",
         action="store_true",
-        help="Greedy Thinker decisions, sampled 25 Hz speech",
+        help="Greedy Thinker decisions (always enabled for 5.5), sampled 25 Hz speech",
     )
     parser.add_argument(
         "--graph",
         action=argparse.BooleanOptionalAction,
         help="Capture each SRT decoder separately",
+    )
+    parser.add_argument(
+        "--unit-prefill-graph",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="With --graph, capture exact media and short Talker prefill shapes on the slotted model",
+    )
+    parser.add_argument(
+        "--synthesis-graph",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="With --graph, replay fixed DiT/HiFT shapes for causal synthesis",
+    )
+    parser.add_argument(
+        "--duplex-overlap",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Interleave the slotted model's Talker and non-spoken decoding on separate device streams",
+    )
+    parser.add_argument(
+        "--dit-projections",
+        choices=("native", "fused"),
+        default=None,
+        help="5.5 defaults to fused QKV after prompt setup.",
+    )
+    parser.add_argument(
+        "--codec-burst",
+        type=int,
+        choices=(1, 2, 3, 4),
+        help="Codec launches per non-spoken step during concurrent decoding only",
+    )
+    parser.add_argument(
+        "--playout-reserve-ms",
+        type=int,
+        default=40,
+        choices=(0, 40, 80, 120, 160, 200),
+        help="Server-side first-block pacing reserve. Adds to time to first sound.",
     )
     parser.add_argument("--seed", type=int, default=41)
     parser.add_argument("--max-sessions", type=int, choices=(1, 2, 4, 8), default=1)
@@ -43,13 +80,13 @@ def _run(request):
         "--followup-min-odds",
         type=float,
         default=19.0,
-        help="Required CALL versus STOP likelihood ratio for additional actions",
+        help="4.5 only. Required CALL versus STOP likelihood ratio for additional actions",
     )
     parser.add_argument(
         "--tool-idle-units",
         type=int,
         default=3,
-        help="One extra model tool decision after this many quiet units. Zero disables it.",
+        help="4.5 only. One extra model tool decision after this many quiet units. Zero disables it.",
     )
     parser.add_argument("--probe", choices=("runtime", "runners", "audio"))
     parser.add_argument(
@@ -77,7 +114,7 @@ def _run(request):
         parser.error("--teacher applies only to --probe runners")
     path = opts.model_path or opts.model or request.model_path
     if not path or not Path(path).is_dir():
-        parser.error("a local MiniCPM-o 4.5 model directory is required")
+        parser.error("a local MiniCPM-o 4.5 or 5.5 model directory is required")
     opts.model_path = Path(path).resolve()
     logging.basicConfig(level=logging.INFO)
     from .runtime import start

@@ -266,7 +266,11 @@ class HiFTGenerator(nn.Module):
     def decode(self, x: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
         s_stft_real, s_stft_imag = self.stft(s.squeeze(1))
         s_stft = torch.cat([s_stft_real, s_stft_imag], dim=1)
-        magnitude, phase = self.decode_body(x, s_stft)
+        graphs = getattr(self, "chunk_graphs", None)
+        if graphs is not None:
+            magnitude, phase = graphs.hift(self.decode_body, x, s_stft)
+        else:
+            magnitude, phase = self.decode_body(x, s_stft)
         x = self.istft(magnitude, phase)
         x = torch.clamp(x, -self.audio_limit, self.audio_limit)
         return x

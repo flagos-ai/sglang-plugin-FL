@@ -41,3 +41,30 @@ def configure_dispatch():
         )
     if not legacy_block_ptr and "SGLANG_FL_OOT_WHITELIST" not in os.environ:
         os.environ.setdefault("SGLANG_FL_OOT_BLACKLIST", "TopK,SiluAndMul")
+
+
+def register_hybrid_ops():
+    """SRT 1.0 skips automatic kernel selection on an out-of-tree platform."""
+    from sglang.kernels.fused_op import BaseFusedOp
+    from sglang.kernels.ops.mamba.causal_conv1d_triton import CausalConv1dOp
+    from sglang.srt.platforms import current_platform
+    from sglang_fl import _get_oot_filters, _oot_enabled_for
+
+    if current_platform.device_type != "cuda":
+        raise ValueError("MiniCPM-o 5.5 full-duplex currently requires CUDA")
+    if not current_platform.is_out_of_tree():
+        return
+    key = current_platform.get_dispatch_key_name()
+    if key != "cuda":
+        raise ValueError(f"unvalidated hybrid attention platform {key}")
+    trace_path, allow, deny = _get_oot_filters()
+    if not _oot_enabled_for(CausalConv1dOp.__name__, allow, deny):
+        raise ValueError("hybrid prefill requires the CausalConv1dOp Triton bridge")
+    # The OOT default is forward_native, which is a stub for this op. Select the
+    # same portable SRT kernel as the in-tree dispatcher before the first call.
+    BaseFusedOp.register_oot_forward(CausalConv1dOp, CausalConv1dOp.forward_triton, key)
+    if trace_path:
+        with open(trace_path, "a") as trace:
+            trace.write(
+                f"[OOT-REGISTER] platform={key} op=CausalConv1dOp backend=triton\n"
+            )
