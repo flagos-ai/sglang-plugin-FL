@@ -37,4 +37,4 @@ jobs:
         run: ruff format --check .
 
       - name: Typos check
-        uses: crate-ci/typos@bee27e3a4fd1ea2111cf90ab89cd076c870fce14 # v1
+        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1
