@@ -52,7 +52,8 @@ def top_logprobs_chunk_gcu(
     precomputed_topk=None,
 ):
     if logprobs.device.type == "gcu" and not SPEC_GRAPH_MODE:
-        torch.gcu.synchronize()
+        if hasattr(torch, "gcu"):
+            torch.gcu.synchronize()
         logprobs = logprobs.cpu()
         if log_normalizer is not None:
             log_normalizer = tuple(value.cpu() for value in log_normalizer)
