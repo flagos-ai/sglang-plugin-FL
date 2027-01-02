@@ -100,6 +100,20 @@ class PlatformFL(SRTPlatform):
         self.device_name = self._device_type
         self.device_type = self._device_type
 
+        # Older SGLang releases do not consult platform capabilities.
+        # Keep the inherited defaults for all unrelated features and devices.
+        if (
+            self._vendor_name == "mthreads"
+            and self._device_type == "musa"
+            and hasattr(getattr(self, "capabilities", None), "supports_triton")
+        ):
+            from msgspec.structs import replace
+            from triton.backends import backends
+
+            backend = backends.get("mthreads") or backends.get("musa")
+            if backend is not None and backend.driver.is_active():
+                self.capabilities = replace(self.capabilities, supports_triton=True)
+
         # Resolve distributed backend
         self._dist_backend = self._resolve_dist_backend()
 
